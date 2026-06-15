@@ -38,7 +38,12 @@ class RuleBasedAnalyst:
         change = candidate.snapshot.price_change_pct_24h
         if candidate.snapshot.market_regime == "uptrend_pullback" and candidate.snapshot.retest_quality_score >= 0.6:
             return StructureType.PULLBACK
-        if change >= 4:
+        if change >= 4 or (
+            change <= -4
+            and (candidate.snapshot.breakout_acceptance_score or 0.0) >= 0.7
+            and candidate.snapshot.follow_through_score >= 0.7
+            and (candidate.snapshot.relative_volume_ratio or 0.0) >= 1.5
+        ):
             return StructureType.BREAKOUT
         if abs(change) >= 6:
             return StructureType.MOMENTUM

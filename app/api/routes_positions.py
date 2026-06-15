@@ -24,6 +24,7 @@ def list_positions(include_closed: bool = False, session: Session = Depends(get_
     _reconcile_live_positions(session)
     repo = TradeRepository(session)
     records = repo.list_all_trades() if include_closed else repo.list_open_trades()
+    records = _sort_positions(records)
     return [record.model_dump() for record in records]
 
 
@@ -32,6 +33,24 @@ def list_trade_journal(limit: int = 100, session: Session = Depends(get_session)
     repo = TradeJournalRepository(session)
     records = repo.list_events(limit=limit)
     return [record if isinstance(record, dict) else record.model_dump() for record in records]
+
+
+def _sort_positions(records: list) -> list:
+    status_rank = {
+        "open": 0,
+        "partial": 0,
+        "pending_entry": 1,
+        "entry_in_progress": 1,
+        "closed": 2,
+        "cancelled": 3,
+    }
+
+    def sort_key(record) -> tuple[int, float]:
+        rank = status_rank.get(record.status, 9)
+        timestamp = record.updated_at or record.opened_at
+        return rank, -timestamp.timestamp()
+
+    return sorted(records, key=sort_key)
 
 
 @router.post("/reset")

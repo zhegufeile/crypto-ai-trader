@@ -102,6 +102,24 @@ def test_positions_api_supports_include_closed(monkeypatch):
     include_closed = client.get("/positions?include_closed=true")
     assert include_closed.status_code == 200
     assert len(include_closed.json()) == 2
+    assert include_closed.json()[0]["status"] == "open"
+
+
+def test_positions_api_sorts_active_trades_first(monkeypatch):
+    class ClosedFirstTradeRepo(FakeTradeRepo):
+        def list_all_trades(self, limit: int = 100):
+            records = super().list_all_trades(limit=limit)
+            return list(reversed(records))
+
+    monkeypatch.setattr("app.api.routes_positions.TradeRepository", ClosedFirstTradeRepo)
+    monkeypatch.setattr("app.api.routes_positions._reconcile_live_positions", lambda session: None)
+
+    client = TestClient(app)
+    response = client.get("/positions?include_closed=true")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert [item["status"] for item in payload] == ["open", "closed"]
 
 
 def test_positions_journal_api_returns_trade_events(monkeypatch):

@@ -15,10 +15,11 @@ from app.strategy.pullback import PullbackStrategy
 from app.strategy.sentiment import SentimentStrategy
 
 
-PRIORITY_STRATEGY_NAMES = {"regime_aware_momentum_confluence_stable_gate"}
+PRIORITY_STRATEGY_NAMES = {"core_confluence_pullback_breakout"}
 PRIORITY_STRATEGY_SCORE_FLOOR = 100.0
 NON_PRIORITY_SCORE_PENALTY = 2.0
 RECOGNIZED_MARKET_STATES = {"trend_or_acceleration", "uptrend_pullback", "transition", "range_or_chop"}
+AGGRESSIVE_STRATEGY_NAME = "core_aggressive_theme_breakout"
 
 
 class SignalEngine:
@@ -73,6 +74,10 @@ class SignalEngine:
                 self.scorer.score(candidate, analysis),
                 strategy_matches,
             )
+            quality_gate_reasons = self._quality_gate_reasons(candidate, analysis, strategy_matches, score)
+            if quality_gate_reasons:
+                candidate.reasons.extend(quality_gate_reasons)
+                continue
             signal = TradeSignal(
                 symbol=analysis.symbol,
                 direction=analysis.direction,
@@ -119,22 +124,26 @@ class SignalEngine:
                     self.scorer.score(candidate, analysis),
                     strategy_matches,
                 )
-                signal = TradeSignal(
-                    symbol=analysis.symbol,
-                    direction=analysis.direction,
-                    confidence=analysis.confidence,
-                    rr=analysis.rr,
-                    score=score,
-                    entry=analysis.entry,
-                    stop_loss=analysis.stop_loss,
-                    take_profit=analysis.take_profit,
-                    structure=analysis.structure,
-                    reasons=analysis.reason + risk.reasons,
-                    management_plan=analysis.management_plan,
-                    primary_strategy_name=strategy_matches[0].name if strategy_matches else None,
-                    matched_strategy_names=[match.name for match in strategy_matches],
-                )
-                accepted_count += 1
+                quality_gate_reasons = self._quality_gate_reasons(candidate, analysis, strategy_matches, score)
+                if quality_gate_reasons:
+                    candidate.reasons.extend(quality_gate_reasons)
+                else:
+                    signal = TradeSignal(
+                        symbol=analysis.symbol,
+                        direction=analysis.direction,
+                        confidence=analysis.confidence,
+                        rr=analysis.rr,
+                        score=score,
+                        entry=analysis.entry,
+                        stop_loss=analysis.stop_loss,
+                        take_profit=analysis.take_profit,
+                        structure=analysis.structure,
+                        reasons=analysis.reason + risk.reasons,
+                        management_plan=analysis.management_plan,
+                        primary_strategy_name=strategy_matches[0].name if strategy_matches else None,
+                        matched_strategy_names=[match.name for match in strategy_matches],
+                    )
+                    accepted_count += 1
             diagnostics.append(
                 CandidateDiagnostic(
                     symbol=candidate.snapshot.symbol,
@@ -177,6 +186,50 @@ class SignalEngine:
     def _signal_sort_key(signal: TradeSignal) -> tuple[int, float]:
         priority = int(signal.primary_strategy_name in PRIORITY_STRATEGY_NAMES)
         return priority, signal.score
+
+    def _quality_gate_reasons(
+        self,
+        candidate: Candidate,
+        analysis,
+        strategy_matches: list[StrategyMatchDiagnostic],
+        score: float,
+    ) -> list[str]:
+        reasons: list[str] = []
+        structure = analysis.structure.value
+        primary_strategy = strategy_matches[0].name if strategy_matches else None
+
+        if self.settings.block_momentum_signals and structure == "momentum":
+            reasons.append("momentum setups are blocked while recent win rate is weak")
+
+        if not strategy_matches:
+            if self.settings.require_strategy_card_match:
+                reasons.append("setup must match an active strategy card before opening a trade")
+            if score < self.settings.min_unattributed_signal_score:
+                reasons.append("unattributed setup score is below the stricter threshold")
+            if structure != "pullback":
+                reasons.append("unattributed setup must be a pullback to reduce low-quality entries")
+
+        if primary_strategy == AGGRESSIVE_STRATEGY_NAME:
+            if structure != "breakout":
+                reasons.append("aggressive strategy is limited to strong breakout setups")
+            if structure == "momentum":
+                reasons.append("aggressive momentum setups are blocked while recent win rate is weak")
+            if structure == "breakout":
+                snapshot = candidate.snapshot
+                if score < self.settings.aggressive_breakout_min_score:
+                    reasons.append("aggressive breakout score is below the stricter threshold")
+                if snapshot.market_regime != "trend_or_acceleration":
+                    reasons.append("aggressive breakout needs a trend or acceleration regime")
+                if snapshot.relative_strength_score < self.settings.aggressive_breakout_min_relative_strength_score:
+                    reasons.append("aggressive breakout needs stronger relative strength")
+                if snapshot.follow_through_score < self.settings.aggressive_breakout_min_follow_through_score:
+                    reasons.append("aggressive breakout needs stronger follow-through")
+                if (snapshot.breakout_acceptance_score or 0.0) < self.settings.aggressive_breakout_min_acceptance_score:
+                    reasons.append("aggressive breakout needs stronger acceptance")
+                if (snapshot.relative_volume_ratio or 0.0) < self.settings.aggressive_breakout_min_relative_volume_ratio:
+                    reasons.append("aggressive breakout needs stronger relative volume")
+
+        return reasons
 
     def _apply_strategy_scores(self, candidate: Candidate) -> None:
         for strategy in self.strategies:

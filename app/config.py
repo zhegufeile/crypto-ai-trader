@@ -30,6 +30,14 @@ class Settings(BaseSettings):
     max_distance_from_vwap_atr: float = 1.1
     max_distance_from_breakout_level_atr: float = 0.8
     target_trailing_atr_multiplier: float = 1.5
+    block_momentum_signals: bool = True
+    require_strategy_card_match: bool = True
+    min_unattributed_signal_score: float = 92.0
+    aggressive_breakout_min_score: float = 96.0
+    aggressive_breakout_min_relative_strength_score: float = 0.78
+    aggressive_breakout_min_follow_through_score: float = 0.75
+    aggressive_breakout_min_acceptance_score: float = 0.75
+    aggressive_breakout_min_relative_volume_ratio: float = 1.8
     live_force_immediate_entry_for_testing: bool = False
     signal_strategy_tier_mode: str = "core+candidate"
     core_strategy_bonus_multiplier: float = 1.4

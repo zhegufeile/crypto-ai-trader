@@ -530,7 +530,35 @@ function renderPositions(items) {
     els.positions.innerHTML = '<div class="empty">No positions yet.</div>';
     return;
   }
-  els.positions.innerHTML = items.map((item) => `
+  const groups = [
+    {
+      title: "Open Positions",
+      items: items.filter((item) => ["open", "partial"].includes(item.status)),
+    },
+    {
+      title: "Pending Entries",
+      items: items.filter((item) => ["pending_entry", "entry_in_progress"].includes(item.status)),
+    },
+    {
+      title: "Closed History",
+      items: items.filter((item) => ["closed", "cancelled"].includes(item.status)),
+    },
+  ];
+  els.positions.innerHTML = groups
+    .filter((group) => group.items.length)
+    .map((group) => `
+      <div class="position-group">
+        <div class="position-group-header">
+          <strong>${escapeHtml(group.title)}</strong>
+          <span>${group.items.length}</span>
+        </div>
+        ${group.items.map(renderPositionCard).join("")}
+      </div>
+    `).join("");
+}
+
+function renderPositionCard(item) {
+  return `
     <article class="card">
       <div class="card-top">
         <div>
@@ -568,7 +596,7 @@ function renderPositions(items) {
         ${(item.matched_strategy_names || []).length ? `<div class="detail-block"><strong>Matched Cards</strong><div>${escapeHtml(item.matched_strategy_names.join(" | "))}</div></div>` : ""}
         ${(item.management_plan || []).length ? `<ul class="plan-list">${item.management_plan.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ul>` : ""}
       </article>
-  `).join("");
+  `;
 }
 
 function renderJournalStats(items) {

@@ -467,6 +467,12 @@ input::placeholder {
   gap: 16px;
 }
 
+.positions-cards {
+  display: grid;
+  grid-template-columns: 1fr;
+  align-items: start;
+}
+
 .card {
   border-radius: 22px;
   padding: 16px;
@@ -584,6 +590,35 @@ input::placeholder {
   color: var(--muted);
   font-size: 13px;
   line-height: 1.6;
+}
+
+.position-group {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.position-group + .position-group {
+  margin-top: 8px;
+}
+
+.position-group-header {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px;
+  color: var(--text);
+}
+
+.position-group-header strong {
+  font-size: 16px;
+}
+
+.position-group-header span {
+  color: var(--muted);
+  font-size: 13px;
 }
 
 .detail-body {
