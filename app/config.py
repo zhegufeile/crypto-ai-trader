@@ -34,10 +34,16 @@ class Settings(BaseSettings):
     require_strategy_card_match: bool = True
     min_unattributed_signal_score: float = 92.0
     aggressive_breakout_min_score: float = 96.0
+    aggressive_breakout_allow_short: bool = False
     aggressive_breakout_min_relative_strength_score: float = 0.78
     aggressive_breakout_min_follow_through_score: float = 0.75
     aggressive_breakout_min_acceptance_score: float = 0.75
     aggressive_breakout_min_relative_volume_ratio: float = 1.8
+    confluence_pullback_min_htf_trend_bias: float = 0.35
+    confluence_pullback_min_retest_quality_score: float = 0.65
+    confluence_pullback_min_follow_through_score: float = 0.65
+    confluence_pullback_require_btc_up: bool = True
+    priority_strategy_score_bonus: float = 4.0
     live_force_immediate_entry_for_testing: bool = False
     signal_strategy_tier_mode: str = "core+candidate"
     core_strategy_bonus_multiplier: float = 1.4
@@ -54,6 +60,7 @@ class Settings(BaseSettings):
     daily_max_loss_usdt: float = 50
     max_consecutive_losses: int = 2
     symbol_cooldown_minutes: int = 90
+    stop_loss_reentry_cooldown_minutes: int = 360
     pending_entry_timeout_minutes: int = 30
     trade_action_circuit_window_minutes: int = 15
     max_trade_actions_in_window: int = 6
