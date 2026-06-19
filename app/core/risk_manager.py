@@ -40,8 +40,6 @@ class RiskManager:
             reasons.append("same-structure exposure limit is reached")
         if self._symbol_cooldown_active(symbol, recent_closed_trades):
             reasons.append("symbol is cooling down after a recent trade")
-        if self._stop_loss_structure_reset_active(symbol, analysis.structure.value, recent_closed_trades):
-            reasons.append("waiting for the setup structure to reset after a recent stop loss")
         if self._consecutive_losses(recent_closed_trades) >= self.settings.max_consecutive_losses:
             reasons.append("consecutive loss cooldown is active")
         if realized_pnl_today <= -abs(self.settings.daily_max_loss_usdt):
@@ -129,25 +127,6 @@ class RiskManager:
         for trade in recent_closed_trades:
             closed_at = trade.closed_at or trade.updated_at
             if trade.symbol == symbol and closed_at is not None and closed_at >= cutoff:
-                return True
-        return False
-
-    def _stop_loss_structure_reset_active(
-        self,
-        symbol: str,
-        structure: str,
-        recent_closed_trades: list[SimulatedTrade],
-    ) -> bool:
-        cutoff = datetime.now(UTC) - timedelta(minutes=self.settings.stop_loss_reentry_cooldown_minutes)
-        for trade in recent_closed_trades:
-            closed_at = trade.closed_at or trade.updated_at
-            if (
-                trade.symbol == symbol
-                and trade.structure == structure
-                and trade.exit_reason == "stop loss or trailing stop hit"
-                and closed_at is not None
-                and closed_at >= cutoff
-            ):
                 return True
         return False
 

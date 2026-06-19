@@ -155,58 +155,6 @@ def test_risk_manager_blocks_symbol_cooldown_and_loss_streak():
     assert "consecutive loss cooldown is active" in decision.reasons
 
 
-def test_risk_manager_requires_structure_reset_after_stop_loss():
-    settings = Settings(
-        confidence_threshold=0.7,
-        min_rr=1.5,
-        min_volume_usdt=1000,
-        symbol_cooldown_minutes=30,
-        stop_loss_reentry_cooldown_minutes=360,
-        max_consecutive_losses=10,
-    )
-    snapshot = MarketSnapshot(
-        symbol="SOLUSDT",
-        price=100,
-        quote_volume_24h=10_000,
-        market_regime="trend_or_acceleration",
-        relative_strength_score=0.8,
-        follow_through_score=0.8,
-        breakout_acceptance_score=0.8,
-        relative_volume_ratio=2.0,
-    )
-    candidate = Candidate(snapshot=snapshot, hard_score=90)
-    analysis = AnalysisResult(
-        symbol="SOLUSDT",
-        structure=StructureType.BREAKOUT,
-        direction=Direction.LONG,
-        confidence=0.9,
-        rr=2.4,
-    )
-    stopped_trade = SimulatedTrade(
-        symbol="SOLUSDT",
-        direction="long",
-        structure="breakout",
-        entry=100,
-        stop_loss=95,
-        take_profit=110,
-        notional_usdt=100,
-        remaining_notional_usdt=0,
-        initial_stop_loss=95,
-        current_stop_loss=95,
-        tp1_price=105,
-        tp2_price=110,
-        status="closed",
-        realized_pnl_usdt=-5,
-        exit_reason="stop loss or trailing stop hit",
-        closed_at=datetime.now(UTC) - timedelta(hours=2),
-    )
-
-    decision = RiskManager(settings).evaluate(candidate, analysis, recent_closed_trades=[stopped_trade])
-
-    assert decision.allowed is False
-    assert "waiting for the setup structure to reset after a recent stop loss" in decision.reasons
-
-
 def test_risk_manager_blocks_same_direction_and_structure_exposure():
     settings = Settings(
         confidence_threshold=0.7,

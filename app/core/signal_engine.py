@@ -16,10 +16,10 @@ from app.strategy.sentiment import SentimentStrategy
 
 
 PRIORITY_STRATEGY_NAMES = {"core_confluence_pullback_breakout"}
+PRIORITY_STRATEGY_SCORE_FLOOR = 100.0
 NON_PRIORITY_SCORE_PENALTY = 2.0
 RECOGNIZED_MARKET_STATES = {"trend_or_acceleration", "uptrend_pullback", "transition", "range_or_chop"}
 AGGRESSIVE_STRATEGY_NAME = "core_aggressive_theme_breakout"
-CONFLUENCE_STRATEGY_NAME = "core_confluence_pullback_breakout"
 
 
 class SignalEngine:
@@ -179,7 +179,7 @@ class SignalEngine:
         strategy_matches: list[StrategyMatchDiagnostic],
     ) -> float:
         if self._has_priority_strategy(strategy_matches):
-            return round(min(score + self.settings.priority_strategy_score_bonus, 100), 2)
+            return max(score, PRIORITY_STRATEGY_SCORE_FLOOR)
         return round(max(score - NON_PRIORITY_SCORE_PENALTY, 0), 2)
 
     @staticmethod
@@ -218,8 +218,6 @@ class SignalEngine:
                 snapshot = candidate.snapshot
                 if score < self.settings.aggressive_breakout_min_score:
                     reasons.append("aggressive breakout score is below the stricter threshold")
-                if analysis.direction.value == "short" and not self.settings.aggressive_breakout_allow_short:
-                    reasons.append("aggressive short breakouts are paused while recent results are weak")
                 if snapshot.market_regime != "trend_or_acceleration":
                     reasons.append("aggressive breakout needs a trend or acceleration regime")
                 if snapshot.relative_strength_score < self.settings.aggressive_breakout_min_relative_strength_score:
@@ -230,26 +228,6 @@ class SignalEngine:
                     reasons.append("aggressive breakout needs stronger acceptance")
                 if (snapshot.relative_volume_ratio or 0.0) < self.settings.aggressive_breakout_min_relative_volume_ratio:
                     reasons.append("aggressive breakout needs stronger relative volume")
-
-        if (
-            primary_strategy == CONFLUENCE_STRATEGY_NAME
-            and structure == "pullback"
-            and analysis.direction.value == "long"
-        ):
-            snapshot = candidate.snapshot
-            if snapshot.market_regime != "uptrend_pullback":
-                reasons.append("confluence pullback long needs an uptrend pullback regime")
-            if self.settings.confluence_pullback_require_btc_up and snapshot.btc_trend != "up":
-                reasons.append("confluence pullback long needs BTC trend support")
-            if (
-                snapshot.htf_trend_bias is None
-                or snapshot.htf_trend_bias < self.settings.confluence_pullback_min_htf_trend_bias
-            ):
-                reasons.append("confluence pullback long needs stronger higher-timeframe trend support")
-            if snapshot.retest_quality_score < self.settings.confluence_pullback_min_retest_quality_score:
-                reasons.append("confluence pullback long needs a cleaner retest")
-            if snapshot.follow_through_score < self.settings.confluence_pullback_min_follow_through_score:
-                reasons.append("confluence pullback long needs stronger follow-through")
 
         return reasons
 
