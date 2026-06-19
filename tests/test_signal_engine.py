@@ -314,7 +314,7 @@ def test_signal_engine_blocks_aggressive_breakout_when_not_strong_enough(monkeyp
     assert any("stronger relative strength" in reason for reason in candidate.reasons)
 
 
-def test_signal_engine_allows_strong_trend_aligned_aggressive_short_breakout(monkeypatch):
+def test_signal_engine_blocks_strong_aggressive_short_breakout_by_default(monkeypatch):
     settings = Settings(
         confidence_threshold=0.6,
         min_rr=1.5,
@@ -337,7 +337,6 @@ def test_signal_engine_allows_strong_trend_aligned_aggressive_short_breakout(mon
         follow_through_score=0.78,
         breakout_acceptance_score=0.78,
         relative_volume_ratio=1.9,
-        htf_trend_bias=-0.55,
     )
     candidate = Candidate(snapshot=snapshot, hard_score=90, reasons=["strong downside breakout"])
     engine = SignalEngine(settings=settings)
@@ -352,52 +351,8 @@ def test_signal_engine_allows_strong_trend_aligned_aggressive_short_breakout(mon
 
     signals = engine.generate_signals([candidate])
 
-    assert len(signals) == 1
-    assert signals[0].direction.value == "short"
-    assert signals[0].primary_strategy_name == "core_aggressive_theme_breakout"
-
-
-def test_signal_engine_blocks_aggressive_short_without_downtrend_support(monkeypatch):
-    settings = Settings(
-        confidence_threshold=0.6,
-        min_rr=1.5,
-        min_volume_usdt=1000,
-        max_open_positions=3,
-    )
-    snapshot = MarketSnapshot(
-        symbol="SOLUSDT",
-        price=150,
-        price_change_pct_24h=-7.0,
-        quote_volume_24h=220_000_000,
-        oi=1200,
-        funding_rate=0.0001,
-        long_short_ratio=0.8,
-        taker_buy_sell_ratio=0.75,
-        btc_trend="flat",
-        market_regime="trend_or_acceleration",
-        relative_strength_score=0.82,
-        retest_quality_score=0.62,
-        follow_through_score=0.78,
-        breakout_acceptance_score=0.78,
-        relative_volume_ratio=1.9,
-        htf_trend_bias=-0.1,
-    )
-    candidate = Candidate(snapshot=snapshot, hard_score=90, reasons=["unsupported downside breakout"])
-    engine = SignalEngine(settings=settings)
-    monkeypatch.setattr(
-        engine,
-        "_apply_kol_cards",
-        lambda candidate, strategy_tier_mode="all": [
-            StrategyMatchDiagnostic(name="core_aggressive_theme_breakout", tier="core", applied_bonus=10.0)
-        ],
-    )
-    monkeypatch.setattr(engine.scorer, "score", lambda candidate, analysis: 98.0)
-
-    signals = engine.generate_signals([candidate])
-
     assert signals == []
-    assert any("BTC downside support" in reason for reason in candidate.reasons)
-    assert any("higher-timeframe downside" in reason for reason in candidate.reasons)
+    assert any("short breakouts are paused" in reason for reason in candidate.reasons)
 
 
 def test_signal_engine_blocks_confluence_pullback_long_without_trend_support(monkeypatch):

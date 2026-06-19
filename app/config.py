@@ -34,9 +34,7 @@ class Settings(BaseSettings):
     require_strategy_card_match: bool = True
     min_unattributed_signal_score: float = 92.0
     aggressive_breakout_min_score: float = 96.0
-    aggressive_breakout_allow_short: bool = True
-    aggressive_breakout_short_require_btc_down: bool = True
-    aggressive_breakout_short_max_htf_trend_bias: float = -0.35
+    aggressive_breakout_allow_short: bool = False
     aggressive_breakout_min_relative_strength_score: float = 0.78
     aggressive_breakout_min_follow_through_score: float = 0.75
     aggressive_breakout_min_acceptance_score: float = 0.75
