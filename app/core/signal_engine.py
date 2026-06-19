@@ -220,6 +220,14 @@ class SignalEngine:
                     reasons.append("aggressive breakout score is below the stricter threshold")
                 if analysis.direction.value == "short" and not self.settings.aggressive_breakout_allow_short:
                     reasons.append("aggressive short breakouts are paused while recent results are weak")
+                if analysis.direction.value == "short" and self.settings.aggressive_breakout_allow_short:
+                    if self.settings.aggressive_breakout_short_require_btc_down and snapshot.btc_trend != "down":
+                        reasons.append("aggressive short breakout needs BTC downside support")
+                    if (
+                        snapshot.htf_trend_bias is None
+                        or snapshot.htf_trend_bias > self.settings.aggressive_breakout_short_max_htf_trend_bias
+                    ):
+                        reasons.append("aggressive short breakout needs stronger higher-timeframe downside")
                 if snapshot.market_regime != "trend_or_acceleration":
                     reasons.append("aggressive breakout needs a trend or acceleration regime")
                 if snapshot.relative_strength_score < self.settings.aggressive_breakout_min_relative_strength_score:
