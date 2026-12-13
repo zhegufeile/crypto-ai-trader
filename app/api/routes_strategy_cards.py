@@ -116,7 +116,7 @@ def _metric_value(metrics, key: str, default):
 def _build_trade_metrics(trades: list) -> dict[str, dict]:
     stats: dict[str, dict] = {}
     for trade in trades:
-        if trade.status not in {"closed", "cancelled"}:
+        if trade.status != "closed":
             continue
         strategy_name = trade.primary_strategy_name or next(
             (name for name in (trade.matched_strategy_names or []) if name),
@@ -138,7 +138,7 @@ def _build_trade_metrics(trades: list) -> dict[str, dict]:
                 "max_drawdown_rr": 0.0,
             },
         )
-        pnl = float(trade.realized_pnl_usdt or 0.0)
+        pnl = trade.net_realized_pnl_usdt
         rr = _trade_rr(trade, pnl)
         entry["sample_size"] += 1
         entry["total_rr"] += rr
@@ -203,7 +203,7 @@ def _leaderboard_rationale(card: StrategyCardStatsResponse) -> list[str]:
 def list_strategy_cards(session: Session = Depends(get_session)) -> list[StrategyCardStatsResponse]:
     store = StrategyStore()
     metrics_repo = StrategyMetricRepository(session)
-    trade_metrics = _build_trade_metrics(TradeRepository(session).list_all_trades(limit=5000))
+    trade_metrics = _build_trade_metrics(TradeRepository(session).list_all_trades(limit=None))
     cards = []
     for card in store.list_cards():
         metrics = metrics_repo.get_by_strategy_name(card.name)
@@ -215,7 +215,7 @@ def list_strategy_cards(session: Session = Depends(get_session)) -> list[Strateg
 def get_strategy_leaderboard(limit: int = 10, session: Session = Depends(get_session)) -> list[StrategyLeaderboardEntry]:
     store = StrategyStore()
     metrics_repo = StrategyMetricRepository(session)
-    trade_metrics = _build_trade_metrics(TradeRepository(session).list_all_trades(limit=5000))
+    trade_metrics = _build_trade_metrics(TradeRepository(session).list_all_trades(limit=None))
     rows: list[StrategyLeaderboardEntry] = []
     for card in store.list_cards():
         metrics = metrics_repo.get_by_strategy_name(card.name)
@@ -240,5 +240,5 @@ def get_strategy_card(name: str, session: Session = Depends(get_session)) -> Str
     if card is None:
         raise HTTPException(status_code=404, detail="strategy card not found")
     metrics = StrategyMetricRepository(session).get_by_strategy_name(card.name)
-    trade_metrics = _build_trade_metrics(TradeRepository(session).list_all_trades(limit=5000))
+    trade_metrics = _build_trade_metrics(TradeRepository(session).list_all_trades(limit=None))
     return _build_card_response(card, metrics, trade_metrics.get(card.name))

@@ -2,7 +2,16 @@
 __pycache__/
 .pytest_cache/
 .tmp_pytest/
+.tmp_test/
 .runtime_logs/
+data/twikit/cookies*.json
+*.pem
+*.key
+.env.*
+!.env.example
+!.env.prod.sim.example
+!.env.tencent.prod.example
+*.db-*
 *.pyc
 .env
 *.db

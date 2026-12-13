@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from enum import StrEnum
+from math import isfinite
 
 from pydantic import BaseModel, Field
 
@@ -33,13 +34,25 @@ class MarketSnapshot(BaseModel):
     market_regime: str = "unknown"
     reversal_stage: str = "unknown"
     relative_strength_score: float = 0.5
+    relative_weakness_score: float = 0.5
+    cross_sectional_momentum_percentile: float = 0.5
+    btc_relative_return_pct: float = 0.0
+    market_breadth_score: float = 0.5
+    risk_adjusted_trend_score: float = 0.0
     sector_strength_score: float = 0.5
     retest_quality_score: float = 0.5
     follow_through_score: float = 0.5
     htf_trend_bias: float | None = None
     breakout_acceptance_score: float | None = None
+    breakout_volume_ratio: float | None = None
     relative_volume_ratio: float | None = None
     atr: float | None = None
+    atr_pct: float | None = None
+    wyckoff_effort_result_healthy: bool = True
+    wyckoff_confirmation_score: float = 0.0
+    taker_buy_volume_share: float | None = None
+    retest_volume_ratio: float | None = None
+    directional_progress_atr: float | None = None
     distance_from_vwap_atr: float | None = None
     distance_from_breakout_level_atr: float | None = None
     onchain_signal_score: float = 0.0
@@ -57,6 +70,14 @@ class MarketSnapshot(BaseModel):
     onchain_suspicious_holding_percent: float | None = None
     onchain_liquidity_usd: float | None = None
     source: str = "binance"
+
+    @property
+    def expansion_volume_ratio(self) -> float | None:
+        """Volume of the confirmed move; legacy snapshots only have the latest volume."""
+        ratio = self.breakout_volume_ratio
+        if ratio is None:
+            ratio = self.relative_volume_ratio
+        return ratio if ratio is not None and isfinite(ratio) else None
 
 
 class Candidate(BaseModel):

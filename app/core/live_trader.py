@@ -2,7 +2,6 @@ import hashlib
 import hmac
 import time
 from decimal import Decimal, ROUND_DOWN
-import json
 import re
 from typing import Any
 from urllib.parse import urlencode
@@ -82,7 +81,6 @@ class BinanceLiveTrader:
             elif snapshot.price:
                 exit_price = snapshot.price
             self._finalize_closed_trade(trade, exit_price, trade.exit_reason or exit_reason)
-            trade.closed_at = snapshot.timestamp
             return trade
 
         mark_price = float(position.get("markPrice", snapshot.price) or snapshot.price)
@@ -110,7 +108,7 @@ class BinanceLiveTrader:
             self._finalize_closed_trade(trade, mark_price, "follow-through failed after entry")
             return trade
 
-        self._check_take_profit_steps(trade, snapshot)
+        self.simulator.update_profit_lock(trade, snapshot, price=mark_price or snapshot.price)
 
         if self.simulator._stop_triggered(trade, mark_price):
             self._reduce_only_close(trade.symbol, trade.direction, 1.0)
@@ -130,6 +128,9 @@ class BinanceLiveTrader:
                 self._finalize_closed_trade(trade, trade.last_price or snapshot.price, "exchange protection could not be installed")
                 raise BinanceLiveTradingError(str(exc), trade=trade, context=exc.context) from exc
             return trade
+        if trade.status == "entry_in_progress" and trade.exit_reason == "entry outcome unknown; reconcile before retrying":
+            # A timeout can precede a delayed fill. Never submit a second entry.
+            raise BinanceLiveTradingError("entry outcome still unknown; manual reconciliation required", trade=trade)
         age_minutes = max((time.time() - trade.opened_at.timestamp()) / 60, 0)
         if age_minutes >= self.settings.pending_entry_timeout_minutes:
             trade.status = "cancelled"
@@ -151,6 +152,7 @@ class BinanceLiveTrader:
         self._assert_live_ready()
         self._assert_symbol_allowed(trade.symbol)
         entry_live = False
+        entry_submitted = False
         try:
             self._assert_no_existing_exchange_position(trade.symbol)
             self._configure_symbol(trade.symbol)
@@ -162,6 +164,7 @@ class BinanceLiveTrader:
             trade.quantity = float(qty)
             trade.remaining_quantity = float(qty)
             side = "BUY" if trade.direction == "long" else "SELL"
+            entry_submitted = True
             self._signed_request(
                 "POST",
                 "/fapi/v1/order",
@@ -171,6 +174,7 @@ class BinanceLiveTrader:
                     "type": "MARKET",
                     "quantity": qty,
                     "newOrderRespType": "RESULT",
+                    "newClientOrderId": f"cat-{hashlib.sha256(trade.id.encode()).hexdigest()[:28]}",
                 },
             )
             entry_live = True
@@ -185,14 +189,26 @@ class BinanceLiveTrader:
             if entry_live:
                 try:
                     self._reduce_only_close(trade.symbol, trade.direction, 1.0)
-                except Exception:
-                    pass
+                except Exception as close_exc:
+                    trade.status = "open"
+                    trade.exit_reason = "emergency close unconfirmed; manual reconciliation required"
+                    raise BinanceLiveTradingError(
+                        "entry protection failed and emergency close could not be confirmed",
+                        trade=trade, context={"close_error": str(close_exc)},
+                    ) from close_exc
                 self._finalize_closed_trade(
                     trade,
                     trade.last_price or current_price,
                     "entry was force-closed because exchange protection could not be verified",
                 )
             else:
+                if entry_submitted and (
+                    not isinstance(exc, BinanceLiveTradingError)
+                    or exc.context.get("execution_unknown")
+                ):
+                    trade.status = "entry_in_progress"
+                    trade.exit_reason = "entry outcome unknown; reconcile before retrying"
+                    raise BinanceLiveTradingError(str(exc), trade=trade, context={"execution_unknown": True}) from exc
                 trade.status = "cancelled"
                 trade.closed_at = trade.updated_at
                 trade.exit_reason = "entry order was rejected by exchange"
@@ -200,47 +216,8 @@ class BinanceLiveTrader:
                 raise BinanceLiveTradingError(str(exc), trade=trade, context=exc.context) from exc
             raise BinanceLiveTradingError(str(exc), trade=trade) from exc
 
-    def _check_take_profit_steps(self, trade: SimulatedTrade, snapshot: MarketSnapshot) -> None:
-        price = trade.last_price or snapshot.price
-        if not trade.tp1_hit and self.simulator._price_reached(trade.direction, price, trade.tp1_price):
-            trade.tp1_hit = True
-            trade.break_even_armed = True
-            trade.current_stop_loss = self.simulator._better_stop(trade.direction, trade.current_stop_loss, trade.tp1_price)
-            trade.status = "open"
-
-        if trade.tp1_hit and not trade.tp2_hit and self.simulator._price_reached(trade.direction, price, trade.tp2_price):
-            trade.tp2_hit = True
-            trade.current_stop_loss = self.simulator._better_stop(trade.direction, trade.current_stop_loss, trade.tp2_price)
-            trade.status = "open"
-
-        if trade.tp2_hit and not trade.trail_active and self.simulator._price_reached(trade.direction, price, trade.take_profit):
-            trade.trail_active = True
-            trade.status = "open"
-
-        if trade.trail_active:
-            trade.current_stop_loss = self.simulator._better_stop(
-                trade.direction,
-                trade.current_stop_loss,
-                self.simulator._target_trailing_stop(trade, snapshot),
-            )
-
     def _finalize_closed_trade(self, trade: SimulatedTrade, exit_price: float, reason: str) -> None:
-        if trade.remaining_notional_usdt > 0:
-            self.simulator._charge_fee(trade, trade.remaining_notional_usdt)
-            trade.realized_pnl_usdt += self.simulator._pnl_for_fraction(
-                trade.direction,
-                trade.entry,
-                exit_price,
-                trade.remaining_notional_usdt,
-            )
-        trade.remaining_notional_usdt = 0
-        trade.remaining_quantity = 0
-        trade.remaining_size_pct = 0
-        trade.unrealized_pnl_usdt = 0
-        trade.pnl_usdt = trade.realized_pnl_usdt
-        trade.status = "closed"
-        trade.closed_at = trade.updated_at
-        trade.exit_reason = reason
+        self.simulator.record_close(trade, exit_price, reason, closed_at=trade.updated_at)
 
     def _place_exchange_stop(self, trade: SimulatedTrade, qty: str) -> None:
         side = "SELL" if trade.direction == "long" else "BUY"
@@ -261,47 +238,6 @@ class BinanceLiveTrader:
             },
         )
 
-    def _place_exchange_reduce_only_stop(self, trade: SimulatedTrade) -> None:
-        side = "SELL" if trade.direction == "long" else "BUY"
-        rules = self._get_symbol_rules(trade.symbol)
-        stop_price = self._round_down(trade.stop_loss, rules["tick_size"])
-        quantity = trade.remaining_quantity or trade.quantity
-        qty_str = self._round_down(quantity, rules["step_size"])
-        if float(qty_str) <= 0:
-            raise BinanceLiveTradingError(f"{trade.symbol} reduce-only stop quantity resolved to zero")
-        self._signed_request(
-            "POST",
-            "/fapi/v1/order",
-            {
-                "symbol": trade.symbol,
-                "side": side,
-                "type": "STOP_MARKET",
-                "stopPrice": stop_price,
-                "quantity": qty_str,
-                "reduceOnly": "true",
-                "workingType": "MARK_PRICE",
-                "priceProtect": "FALSE",
-            },
-        )
-
-    def _place_exchange_take_profit(self, trade: SimulatedTrade) -> None:
-        side = "SELL" if trade.direction == "long" else "BUY"
-        rules = self._get_symbol_rules(trade.symbol)
-        take_profit_price = self._round_down(trade.take_profit, rules["tick_size"])
-        self._signed_request(
-            "POST",
-            "/fapi/v1/algoOrder",
-            {
-                "algoType": "CONDITIONAL",
-                "symbol": trade.symbol,
-                "side": side,
-                "type": "TAKE_PROFIT_MARKET",
-                "triggerPrice": take_profit_price,
-                "closePosition": "true",
-                "workingType": "MARK_PRICE",
-                "priceProtect": "FALSE",
-            },
-        )
 
     def _ensure_exchange_protection(self, trade: SimulatedTrade) -> None:
         attempts = max(1, self.settings.live_protection_retry_attempts)
@@ -405,33 +341,17 @@ class BinanceLiveTrader:
                 tolerate_errors=True,
             )
 
-    def _clear_symbol_protection_conflicts(self, symbol: str) -> None:
-        self._cancel_protection_orders(symbol)
-        self._signed_request(
-            "DELETE",
-            "/fapi/v1/allOpenOrders",
-            {"symbol": symbol},
-            tolerate_errors=True,
-        )
-
     def _reduce_only_close(self, symbol: str, direction: str, size_pct: float) -> None:
         position = self._get_position_risk(symbol)
         amt = abs(float(position.get("positionAmt", 0) or 0))
         if amt <= 0:
             return
-        self._cancel_protection_orders(symbol)
         rules = self._get_symbol_rules(symbol)
         qty = amt * min(max(size_pct, 0.0), 1.0)
         qty_str = self._round_down(qty, rules["step_size"])
         if float(qty_str) <= 0:
-            return
+            raise BinanceLiveTradingError(f"{symbol} close quantity resolved to zero")
         side = "SELL" if direction == "long" else "BUY"
-        self._signed_request(
-            "DELETE",
-            "/fapi/v1/algoOpenOrders",
-            {"symbol": symbol},
-            tolerate_errors=True,
-        )
         self._signed_request(
             "POST",
             "/fapi/v1/order",
@@ -444,6 +364,11 @@ class BinanceLiveTrader:
                 "newOrderRespType": "RESULT",
             },
         )
+        if size_pct >= 1.0:
+            remaining = self._get_position_risk(symbol)
+            if abs(float(remaining.get("positionAmt", 0) or 0)) > 0:
+                raise BinanceLiveTradingError(f"{symbol} close not confirmed; exchange position remains open")
+            self._cancel_protection_orders(symbol)
 
     def _sync_live_trade(
         self,
@@ -504,10 +429,7 @@ class BinanceLiveTrader:
                 {"dualSidePosition": "false"},
                 tolerate_errors=True,
             )
-            if response != {"ignored": True}:
-                self._position_mode_configured = True
-            else:
-                self._position_mode_configured = True
+            self._position_mode_configured = True
         if symbol not in self._margin_configured_symbols:
             response = self._signed_request(
                 "POST",
@@ -622,10 +544,10 @@ class BinanceLiveTrader:
     ) -> str:
         if price <= 0:
             raise BinanceLiveTradingError(f"invalid mark price for {symbol}")
-        target_notional = max(notional_usdt, rules["min_notional"] * 1.05)
+        target_notional = notional_usdt
         qty = target_notional / price
         if qty < rules["min_qty"]:
-            qty = rules["min_qty"]
+            raise BinanceLiveTradingError(f"{symbol} risk budget is below exchange minimum quantity")
         qty_str = self._round_quantity(
             qty,
             rules.get("market_step_size", rules["step_size"]),
@@ -634,6 +556,10 @@ class BinanceLiveTrader:
         qty_float = float(qty_str)
         if qty_float <= 0:
             raise BinanceLiveTradingError(f"calculated quantity for {symbol} is zero")
+        if qty_float * price < rules["min_notional"]:
+            raise BinanceLiveTradingError(f"{symbol} risk budget is below exchange minimum notional")
+        if qty_float * price > notional_usdt + 1e-8:
+            raise BinanceLiveTradingError(f"{symbol} order would exceed risk budget")
         if qty_float * price > self.settings.max_position_notional_usdt * 1.02:
             raise BinanceLiveTradingError(f"{symbol} order would exceed max position notional")
         return qty_str
@@ -688,15 +614,21 @@ class BinanceLiveTrader:
                         ignored = self._maybe_ignore_configuration_error(path, exc)
                         if ignored is not None:
                             return ignored
+                        if path in {"/fapi/v1/positionSide/dual", "/fapi/v1/marginType", "/fapi/v1/leverage"}:
+                            raise
                         return {}
                     raise
                 continue
             except Exception as exc:
                 last_error = exc
+                if path in {"/fapi/v1/positionSide/dual", "/fapi/v1/marginType", "/fapi/v1/leverage"}:
+                    raise
                 if tolerate_errors:
                     return {}
                 raise
 
+        if last_error is not None and path in {"/fapi/v1/positionSide/dual", "/fapi/v1/marginType", "/fapi/v1/leverage"}:
+            raise last_error
         if tolerate_errors:
             return {}
         if last_error is not None:
@@ -723,6 +655,11 @@ class BinanceLiveTrader:
                     response.raise_for_status()
                     return response.json()
             except httpx.HTTPStatusError as exc:
+                if method.upper() != "GET":
+                    raise BinanceLiveTradingError(
+                        self._format_http_error(exc.response),
+                        context={"execution_unknown": exc.response.status_code >= 500 or exc.response.status_code == 408},
+                    ) from exc
                 errors.append(
                     BinanceLiveTradingError(
                         self._format_http_error(exc.response)
@@ -730,6 +667,11 @@ class BinanceLiveTrader:
                 )
                 continue
             except Exception as exc:
+                if method.upper() != "GET":
+                    raise BinanceLiveTradingError(
+                        "exchange mutation response unavailable; execution status unknown",
+                        context={"execution_unknown": True},
+                    ) from exc
                 errors.append(exc)
                 continue
         if errors:
@@ -757,17 +699,12 @@ class BinanceLiveTrader:
         return any(marker in message.lower() for marker in retry_markers)
 
     @staticmethod
-    def _is_protection_conflict_error(exc: Exception) -> bool:
-        message = str(exc).lower()
-        return "-4130" in message or "closeposition in the direction is existing" in message
-
-    @staticmethod
     def _format_http_error(response: httpx.Response) -> str:
         body = response.text.strip()
         if not body:
             body = response.reason_phrase
         return (
-            f"binance http {response.status_code} for {response.request.url}: {body}"
+            f"binance http {response.status_code} for {response.request.url.path}: {body}"
         )
 
     @staticmethod
@@ -786,7 +723,7 @@ class BinanceLiveTrader:
         code, msg = self._extract_binance_error_details(str(exc))
         normalized = msg.lower()
         if path == "/fapi/v1/positionSide/dual":
-            if code in {-4059, -4061} or "no need to change position side" in normalized:
+            if code == -4059 or "no need to change position side" in normalized:
                 return {"ignored": True}
         if path == "/fapi/v1/marginType":
             if code in {-4046} or "no need to change margin type" in normalized:

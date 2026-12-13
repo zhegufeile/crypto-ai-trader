@@ -6,6 +6,72 @@ from app.data.schema import Candidate, MarketSnapshot, StrategyMatchDiagnostic
 from app.knowledge.distiller import StrategyCard
 
 
+def test_better_confirmation_wins_last_slot_even_if_it_arrives_last(monkeypatch):
+    engine = SignalEngine(Settings(_env_file=None, max_open_positions=2))
+    monkeypatch.setattr(engine, "_apply_kol_cards", lambda *a, **kw: [
+        StrategyMatchDiagnostic(name="test_card", tier="candidate")
+    ])
+    weak = Candidate(snapshot=MarketSnapshot(
+        symbol="WEAKUSDT", price=100, price_change_pct_24h=5,
+        quote_volume_24h=200_000_000, btc_trend="up", funding_rate=0.0001,
+        market_regime="trend_or_acceleration", relative_strength_score=0.8,
+        breakout_acceptance_score=0.6, relative_volume_ratio=1.3,
+        follow_through_score=0.62, retest_quality_score=0.58,
+    ), hard_score=100)
+    strong = weak.model_copy(deep=True)
+    strong.snapshot.symbol = "STRONGUSDT"
+    strong.snapshot.breakout_acceptance_score = 0.88
+    strong.snapshot.wyckoff_confirmation_score = 0.667
+    both = engine.generate_signals([weak, strong])
+    assert both[0].score > both[1].score
+    assert both[0].symbol == "STRONGUSDT"
+    for batch in ([weak, strong], [strong, weak]):
+        signals = engine.generate_signals(batch, open_positions=1)
+        assert [s.symbol for s in signals] == ["STRONGUSDT"]
+        diagnostics = engine.diagnose_candidates(batch, open_positions=1)
+        assert [d.symbol for d in diagnostics if d.tradeable] == ["STRONGUSDT"]
+    assert not engine.generate_signals([strong], open_positions=2)
+    engine.settings.max_same_direction_positions = 1
+    assert [s.symbol for s in engine.generate_signals([weak, strong])] == ["STRONGUSDT"]
+
+
+def test_repeated_analysis_does_not_mutate_or_inflate_candidates():
+    candidate = Candidate(snapshot=MarketSnapshot(
+        symbol="ETHUSDT", price=2500, price_change_pct_24h=5,
+        quote_volume_24h=200_000_000, btc_trend="up",
+        market_regime="trend_or_acceleration", follow_through_score=0.7,
+        relative_strength_score=0.8,
+    ), hard_score=50, reasons=["original"])
+    original = candidate.model_dump()
+    engine = SignalEngine(settings=Settings(_env_file=None))
+    first = engine.diagnose_candidates([candidate])[0]
+    second = engine.diagnose_candidates([candidate])[0]
+    engine.generate_signals([candidate])
+    assert candidate.model_dump() == original
+    assert first.hard_score == second.hard_score
+    assert first.reasons == second.reasons
+
+
+def test_framework_scoring_treats_bearish_retests_symmetrically():
+    engine = SignalEngine(settings=Settings(_env_file=None))
+    long = Candidate(snapshot=MarketSnapshot(
+        symbol="LONGUSDT", price=100, price_change_pct_24h=2,
+        quote_volume_24h=200_000_000, market_regime="uptrend_pullback",
+        htf_trend_bias=0.5, relative_strength_score=0.8,
+        relative_weakness_score=0.2, retest_quality_score=0.7,
+        follow_through_score=0.7,
+    ), hard_score=40)
+    short = long.model_copy(deep=True)
+    short.snapshot.market_regime = "downtrend_retest"
+    short.snapshot.price_change_pct_24h = -2
+    short.snapshot.htf_trend_bias = -0.5
+    short.snapshot.relative_strength_score = 0.2
+    short.snapshot.relative_weakness_score = 0.8
+    engine._apply_framework_scores(long)
+    engine._apply_framework_scores(short)
+    assert long.hard_score == short.hard_score
+
+
 def test_signal_engine_blocks_unattributed_breakout_by_default():
     settings = Settings(
         confidence_threshold=0.6,
@@ -78,6 +144,8 @@ def test_signal_engine_carries_primary_strategy_name_into_signal(monkeypatch):
         long_short_ratio=1.1,
         taker_buy_sell_ratio=1.2,
         btc_trend="up",
+        breakout_acceptance_score=0.75,
+        relative_volume_ratio=1.6,
     )
     candidate = Candidate(snapshot=snapshot, hard_score=85, reasons=["test candidate"])
     engine = SignalEngine(settings=settings)
@@ -95,6 +163,11 @@ def test_signal_engine_carries_primary_strategy_name_into_signal(monkeypatch):
     assert len(signals) == 1
     assert signals[0].primary_strategy_name == "derrrrrrq_generic"
     assert signals[0].matched_strategy_names == ["derrrrrrq_generic", "onchainos_smart_money_gate"]
+    diagnostic = engine.diagnose_candidates([candidate])[0]
+    assert diagnostic.tradeable
+    assert diagnostic.signal.model_dump(exclude={"created_at"}) == signals[0].model_dump(
+        exclude={"created_at"}
+    )
 
 
 def test_signal_engine_keeps_only_best_signal_per_symbol(monkeypatch):
@@ -114,6 +187,8 @@ def test_signal_engine_keeps_only_best_signal_per_symbol(monkeypatch):
         long_short_ratio=1.1,
         taker_buy_sell_ratio=1.2,
         btc_trend="up",
+        breakout_acceptance_score=0.75,
+        relative_volume_ratio=1.6,
     )
     snapshot_weaker = MarketSnapshot(
         symbol="SUIUSDT",
@@ -125,6 +200,8 @@ def test_signal_engine_keeps_only_best_signal_per_symbol(monkeypatch):
         long_short_ratio=1.0,
         taker_buy_sell_ratio=1.1,
         btc_trend="up",
+        breakout_acceptance_score=0.75,
+        relative_volume_ratio=1.6,
     )
     candidates = [
         Candidate(snapshot=snapshot_fast, hard_score=92, reasons=["strong candidate"]),
@@ -145,7 +222,7 @@ def test_signal_engine_keeps_only_best_signal_per_symbol(monkeypatch):
 
     assert len(signals) == 1
     assert signals[0].symbol == "SUIUSDT"
-    assert signals[0].score == 80.0
+    assert signals[0].score == 82.0
 
 
 def test_signal_engine_skips_symbol_with_active_trade():
@@ -192,7 +269,7 @@ def test_signal_engine_skips_symbol_with_active_trade():
     assert signals == []
 
 
-def test_signal_engine_prioritizes_confluence_core_card(monkeypatch):
+def test_signal_engine_ranks_by_quality_without_forcing_a_card_to_100(monkeypatch):
     settings = Settings(
         confidence_threshold=0.6,
         min_rr=1.5,
@@ -265,10 +342,9 @@ def test_signal_engine_prioritizes_confluence_core_card(monkeypatch):
 
     signals = engine.generate_signals([confluence_candidate, aggressive_candidate])
 
-    assert [signal.symbol for signal in signals] == ["ETHUSDT", "SOLUSDT"]
-    assert signals[0].primary_strategy_name == "core_confluence_pullback_breakout"
-    assert signals[0].score == 100.0
-    assert signals[1].score == 96.0
+    assert [signal.symbol for signal in signals] == ["SOLUSDT", "ETHUSDT"]
+    assert signals[0].score == 98.0
+    assert signals[1].score == 80.0
 
 
 def test_signal_engine_blocks_aggressive_breakout_when_not_strong_enough(monkeypatch):
@@ -301,7 +377,11 @@ def test_signal_engine_blocks_aggressive_breakout_when_not_strong_enough(monkeyp
         engine,
         "_apply_kol_cards",
         lambda candidate, strategy_tier_mode="all": [
-            StrategyMatchDiagnostic(name="core_aggressive_theme_breakout", tier="core", applied_bonus=10.0)
+            StrategyMatchDiagnostic(
+                name="core_aggressive_theme_breakout",
+                tier="core",
+                applied_bonus=10.0,
+            )
         ],
     )
     monkeypatch.setattr(engine.scorer, "score", lambda candidate, analysis: 95.0)
@@ -309,11 +389,12 @@ def test_signal_engine_blocks_aggressive_breakout_when_not_strong_enough(monkeyp
     signals = engine.generate_signals([candidate])
 
     assert signals == []
-    assert any("stricter threshold" in reason for reason in candidate.reasons)
-    assert any("stronger relative strength" in reason for reason in candidate.reasons)
+    reasons = engine.diagnose_candidates([candidate])[0].reasons
+    assert any("stricter threshold" in reason for reason in reasons)
+    assert any("stronger relative strength" in reason for reason in reasons)
 
 
-def test_signal_engine_allows_strong_aggressive_short_breakout(monkeypatch):
+def test_signal_engine_allows_confirmed_short_breakdown_candidate(monkeypatch):
     settings = Settings(
         confidence_threshold=0.6,
         min_rr=1.5,
@@ -331,7 +412,8 @@ def test_signal_engine_allows_strong_aggressive_short_breakout(monkeypatch):
         taker_buy_sell_ratio=0.75,
         btc_trend="down",
         market_regime="trend_or_acceleration",
-        relative_strength_score=0.82,
+        relative_strength_score=0.22,
+        relative_weakness_score=0.82,
         retest_quality_score=0.62,
         follow_through_score=0.78,
         breakout_acceptance_score=0.78,
@@ -343,7 +425,11 @@ def test_signal_engine_allows_strong_aggressive_short_breakout(monkeypatch):
         engine,
         "_apply_kol_cards",
         lambda candidate, strategy_tier_mode="all": [
-            StrategyMatchDiagnostic(name="core_aggressive_theme_breakout", tier="core", applied_bonus=10.0)
+            StrategyMatchDiagnostic(
+                name="candidate_breakdown_retest_acceptance_short",
+                tier="candidate",
+                applied_bonus=10.0,
+            )
         ],
     )
     monkeypatch.setattr(engine.scorer, "score", lambda candidate, analysis: 98.0)
@@ -352,7 +438,7 @@ def test_signal_engine_allows_strong_aggressive_short_breakout(monkeypatch):
 
     assert len(signals) == 1
     assert signals[0].direction.value == "short"
-    assert signals[0].primary_strategy_name == "core_aggressive_theme_breakout"
+    assert signals[0].primary_strategy_name == "candidate_breakdown_retest_acceptance_short"
 
 
 def test_signal_engine_blocks_aggressive_momentum_signal(monkeypatch):
@@ -392,7 +478,7 @@ def test_signal_engine_blocks_aggressive_momentum_signal(monkeypatch):
     signals = engine.generate_signals([candidate])
 
     assert signals == []
-    assert any("momentum" in reason for reason in candidate.reasons)
+    assert any("momentum" in reason for reason in engine.diagnose_candidates([candidate])[0].reasons)
 
 
 def test_signal_engine_blocks_unattributed_pullback_when_strategy_match_required():
@@ -423,7 +509,8 @@ def test_signal_engine_blocks_unattributed_pullback_when_strategy_match_required
     signals = SignalEngine(settings=settings).generate_signals([candidate])
 
     assert signals == []
-    assert any("active strategy card" in reason for reason in candidate.reasons)
+    diagnostic = SignalEngine(settings=settings).diagnose_candidates([candidate])[0]
+    assert any("active strategy card" in reason for reason in diagnostic.reasons)
 
 
 def test_signal_engine_blocks_aggressive_pullback_signal(monkeypatch):
@@ -462,7 +549,7 @@ def test_signal_engine_blocks_aggressive_pullback_signal(monkeypatch):
     signals = engine.generate_signals([candidate])
 
     assert signals == []
-    assert any("limited to strong breakout" in reason for reason in candidate.reasons)
+    assert any("limited to strong breakout" in reason for reason in engine.diagnose_candidates([candidate])[0].reasons)
 
 
 def test_rule_based_analyst_prefers_htf_pullback_reclaim_direction_over_24h_color():
@@ -599,11 +686,14 @@ def test_signal_engine_matches_new_stable_gate_card(monkeypatch):
     assert matches[0].name == "regime_aware_momentum_confluence_stable_gate"
     assert matches[0].tier == "core"
     assert matches[0].applied_bonus > 0
-    assert candidate.hard_score == 100
+    assert round(candidate.hard_score - 85, 3) == matches[0].applied_bonus
+    assert 85 < candidate.hard_score < 100
 
 
 def test_signal_engine_rejects_new_stable_gate_when_confluence_is_weak(monkeypatch):
     settings = Settings(
+        _env_file=None,
+        min_retest_quality_score=0.55,
         confidence_threshold=0.6,
         min_rr=1.5,
         min_volume_usdt=1000,
@@ -663,4 +753,4 @@ def test_signal_engine_rejects_new_stable_gate_when_confluence_is_weak(monkeypat
 
     assert matches == []
     assert candidate.hard_score == 85
-    assert any("regime_aware_momentum_confluence_stable_gate" in reason for reason in candidate.reasons)
+    assert f"{card.name} invalidated: failed_retest" in candidate.reasons

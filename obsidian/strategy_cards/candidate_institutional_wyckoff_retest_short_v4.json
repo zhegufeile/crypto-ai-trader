@@ -1,0 +1,16 @@
+{
+  "name": "candidate_institutional_wyckoff_retest_short_v4",
+  "description": "Simulation-only short continuation. Confirm an outside close on a fixed 20-bar channel and hold the retest; rank Wyckoff evidence continuously.",
+  "market": "bearish",
+  "timeframe": "intraday",
+  "creator": "wyckoff_trial_2026_12_13",
+  "confidence_bias": 0.07,
+  "preferred_market_states": ["downtrend_retest","trend_or_acceleration"],
+  "entry_conditions": ["confirmed_channel_break","cross_sectional_momentum_laggard","market_breadth_bearish","risk_adjusted_downtrend_aligned","volatility_regime_normal","breakout","volume_expansion","breakout_retest_near_trigger","confirmed_follow_through","htf_downtrend_aligned","relative_weakness_leader","btc_backdrop_bearish","wyckoff_effort_result_healthy","funding_not_overheated","confluence_gate_passed"],
+  "exit_conditions": ["stop_loss_hit","take_profit_lock_retrace","follow_through_breaks"],
+  "invalidation_conditions": ["failed_follow_through_after_breakout","range_or_chop","liquidity_deteriorates"],
+  "risk_notes": ["Simulation only. Report closed trades net of fees separately from v3."],
+  "tags": ["candidate","v4","simulation-only","wyckoff","short"],
+  "strategy_tier": "candidate",
+  "tier_score": 50
+}

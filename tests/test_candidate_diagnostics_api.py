@@ -75,6 +75,12 @@ class FakeTradeRepo:
     def list_open_trades(self):
         return []
 
+    def list_recent_closed_trades(self):
+        return []
+
+    def realized_pnl_since(self, cutoff):
+        return 0.0
+
 
 class FakeStrategyStore:
     def list_cards(self):

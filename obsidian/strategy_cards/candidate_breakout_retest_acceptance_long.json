@@ -1,0 +1,23 @@
+{
+  "name": "candidate_breakout_retest_acceptance_long",
+  "description": "Long continuation candidate that waits for a closed-candle breakout, a nearby retest, higher-timeframe alignment, relative-strength leadership, and confirmed participation instead of chasing raw 24h momentum.",
+  "market": "bullish",
+  "timeframe": "intraday",
+  "creator": "github_research_2026_07_28",
+  "confidence_bias": 0.06,
+  "preferred_symbols": [],
+  "avoided_symbols": [],
+  "preferred_market_states": ["trend_or_acceleration"],
+  "entry_conditions": ["breakout", "volume_expansion", "breakout_retest_near_trigger", "confirmed_follow_through", "htf_trend_aligned", "relative_strength_leader", "btc_backdrop_supportive", "funding_not_overheated", "confluence_gate_passed"],
+  "exit_conditions": ["stop_loss_hit", "take_profit_lock_retrace", "breakout_acceptance_lost", "follow_through_breaks"],
+  "invalidation_conditions": ["failed_follow_through_after_breakout", "range_or_chop", "liquidity_deteriorates"],
+  "risk_notes": ["Evaluate volume, acceptance, and trend alignment on completed candles only.", "Do not enter if price has already moved more than 0.8 ATR away from the breakout trigger.", "Keep this card in candidate tier until it has an independent forward-simulation sample."],
+  "historical_win_rate": null,
+  "historical_rr": null,
+  "sample_size": 0,
+  "tags": ["candidate", "long", "breakout", "retest", "closed-candle", "relative-strength", "multi-timeframe"],
+  "source_posts": 0,
+  "strategy_tier": "candidate",
+  "tier_score": 42.0,
+  "tier_rationale": ["adapts multi-timeframe trend, pullback, volume, and BTC context from open-source strategy examples", "replaces raw momentum chasing with breakout acceptance and retest proximity", "starts below core because no project-specific forward sample exists yet"]
+}

@@ -15,7 +15,7 @@ class BreakoutRetestConfirmationStrategy(Strategy):
         if snapshot.breakout_acceptance_score is not None and snapshot.breakout_acceptance_score >= 0.65:
             score += 10
             reasons.append("breakout acceptance remains above the trigger zone")
-        if snapshot.relative_volume_ratio is not None and snapshot.relative_volume_ratio >= 1.35:
+        if (snapshot.expansion_volume_ratio or 0.0) >= 1.35:
             score += 8
             reasons.append("relative volume confirms the breakout attempt")
         if snapshot.distance_from_breakout_level_atr is not None and snapshot.distance_from_breakout_level_atr <= 0.35:

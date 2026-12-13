@@ -57,15 +57,13 @@ cp .env.tencent.prod.example .env
 
 Recommended first-run settings:
 
-- `SIGNAL_STRATEGY_TIER_MODE=core-only`
-- keep `USE_SIMULATION=true`
+- Keep `SIGNAL_STRATEGY_TIER_MODE=candidate-only` with the two V4 cards in the template.
+- Keep `USE_SIMULATION=true`, `LIVE_TRADING_ENABLED=false` and both Binance credentials blank.
+- Set a private `ADMIN_API_TOKEN` on the host (dashboard username: `admin`). Never commit it.
+- For an existing deployment, back up PostgreSQL and the current configuration. Create a new database for this trial and point `DATABASE_URL` at it. Do not reset an existing database.
 - keep `BINANCE_PROXY_URL=` empty unless the server cannot reach Binance directly
 
-Then fill:
-
-- `OPENAI_API_KEY`
-- `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` if you want alerts
-- any future paid API keys
+Signal analysis is rule-based and needs no LLM key. The scheduler does not send automatic alerts.
 
 For non-root app containers, keep these aligned with the host `agentuser` account on the server:
 
@@ -162,12 +160,12 @@ Verify endpoints:
 Run one scan:
 
 ```bash
-curl -X POST "https://www.pluseclould.xyz/admin/scan?tier_mode=core-only"
+curl --user admin -X POST "https://www.pluseclould.xyz/admin/scan?tier_mode=candidate-only"
 ```
 
 Then inspect:
 
-- `https://www.pluseclould.xyz/diagnostics/candidates?tier_mode=core-only&limit=5`
+- `https://www.pluseclould.xyz/diagnostics/candidates?tier_mode=candidate-only&limit=5`
 - `https://www.pluseclould.xyz/positions`
 - `https://www.pluseclould.xyz/positions/journal?limit=20`
 
@@ -176,6 +174,6 @@ Then inspect:
 Keep:
 
 - `USE_SIMULATION=true`
-- `SIGNAL_STRATEGY_TIER_MODE=core-only`
+- `SIGNAL_STRATEGY_TIER_MODE=candidate-only`
 
-Switch to `core+candidate` only after journal flow looks stable for multiple scans and there are no unexpected circuit breaker events.
+Keep the V4 allowlist and database isolated. Review the net results for each card separately in `/account/summary` before changing any settings.

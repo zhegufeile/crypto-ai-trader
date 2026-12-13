@@ -6,7 +6,7 @@ const state = {
   positions: [],
   journal: [],
   activeView: "overview",
-  diagnosticMode: "core+candidate",
+  diagnosticMode: "candidate-only",
   strategyTier: "all",
   strategyPage: 1,
   strategyPageSize: 6,
@@ -30,6 +30,7 @@ const els = {
   heroPnl24h: document.getElementById("hero-pnl-24h"),
   heroOpenPending: document.getElementById("hero-open-pending"),
   heroWinRate: document.getElementById("hero-win-rate"),
+  heroWinRateTarget: document.getElementById("hero-win-rate-target"),
   heroFees: document.getElementById("hero-fees"),
   overviewCapitalInUse: document.getElementById("overview-capital-in-use"),
   overviewRealized: document.getElementById("overview-realized"),
@@ -50,6 +51,7 @@ const els = {
   strategyDetailBody: document.getElementById("strategy-detail-body"),
   search: document.getElementById("search"),
   sort: document.getElementById("sort"),
+  diagModeCandidateOnly: document.getElementById("diag-mode-candidate-only"),
   diagModeCoreCandidate: document.getElementById("diag-mode-core-candidate"),
   diagModeCoreOnly: document.getElementById("diag-mode-core-only"),
   diagModeAll: document.getElementById("diag-mode-all"),
@@ -201,7 +203,11 @@ function renderAccount() {
   els.heroPnl24h.textContent = fmtNum(account.realized_pnl_24h_usdt);
   els.heroPnl24h.className = pnlClass(account.realized_pnl_24h_usdt);
   els.heroOpenPending.textContent = `${account.open_positions || 0} / ${account.pending_positions || 0}`;
-  els.heroWinRate.textContent = fmtPct(account.win_rate || 0);
+  const trial = account.strategy_trial || {};
+  els.heroWinRate.textContent = fmtPct(trial.enabled ? trial.win_rate : account.win_rate || 0);
+  els.heroWinRateTarget.textContent = trial.enabled
+    ? `tier ${trial.performance_tier || "collecting"} | min ${fmtPct(trial.minimum_win_rate ?? trial.target_win_rate)} / target ${fmtPct(trial.preferred_win_rate)} / excellent ${fmtPct(trial.exceptional_win_rate)} | 95% floor ${fmtPct(trial.min_confidence_bound)} | ${trial.closed_trades || 0}/${trial.min_closed_trades || 0}`
+    : "Resolved trades only";
   els.heroFees.textContent = `${fmtNum(account.fees_24h_usdt)} / ${fmtNum(account.total_fees_usdt)}`;
   els.overviewCapitalInUse.textContent = fmtNum(account.capital_in_use_usdt);
   els.overviewRealized.textContent = fmtNum(account.realized_pnl_usdt);
@@ -690,6 +696,7 @@ function setStrategyTier(tier) {
 
 function setDiagnosticMode(mode) {
   state.diagnosticMode = mode;
+  els.diagModeCandidateOnly.classList.toggle("active", mode === "candidate-only");
   els.diagModeCoreCandidate.classList.toggle("active", mode === "core+candidate");
   els.diagModeCoreOnly.classList.toggle("active", mode === "core-only");
   els.diagModeAll.classList.toggle("active", mode === "all");
@@ -758,6 +765,7 @@ els.search.addEventListener("input", () => {
   renderStrategies();
 });
 els.sort.addEventListener("change", renderStrategies);
+els.diagModeCandidateOnly.addEventListener("click", () => setDiagnosticMode("candidate-only"));
 els.diagModeCoreCandidate.addEventListener("click", () => setDiagnosticMode("core+candidate"));
 els.diagModeCoreOnly.addEventListener("click", () => setDiagnosticMode("core-only"));
 els.diagModeAll.addEventListener("click", () => setDiagnosticMode("all"));

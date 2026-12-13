@@ -22,8 +22,12 @@ def main() -> None:
         warnings.append("ENV is not prod")
     if not settings.use_simulation:
         warnings.append("USE_SIMULATION is false; verify live execution protections before deployment")
-    if settings.signal_strategy_tier_mode not in {"core-only", "core+candidate", "all"}:
-        warnings.append("SIGNAL_STRATEGY_TIER_MODE is not one of core-only/core+candidate/all")
+    if settings.signal_strategy_tier_mode not in {"core-only", "candidate-only", "core+candidate", "all"}:
+        warnings.append(
+            "SIGNAL_STRATEGY_TIER_MODE is not one of core-only/candidate-only/core+candidate/all"
+        )
+    if settings.signal_strategy_tier_mode == "candidate-only" and not settings.signal_strategy_card_allowlist:
+        warnings.append("candidate-only mode should define SIGNAL_STRATEGY_CARD_ALLOWLIST")
     if settings.enable_onchain_signal_boost and settings.onchain_signal_snapshot_file and not checks["onchain_signal_snapshot_exists"]:
         warnings.append("configured ONCHAIN_SIGNAL_SNAPSHOT_FILE is missing")
     if settings.onchain_risk_snapshot_file and not checks["onchain_risk_snapshot_exists"]:
@@ -33,6 +37,7 @@ def main() -> None:
         "status": "pass" if not warnings else "review",
         "env": settings.env,
         "signal_strategy_tier_mode": settings.signal_strategy_tier_mode,
+        "signal_strategy_card_allowlist": settings.signal_strategy_card_allowlist,
         "checks": checks,
         "warnings": warnings,
     }

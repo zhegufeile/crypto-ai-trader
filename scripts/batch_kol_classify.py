@@ -2,8 +2,7 @@ import argparse
 import json
 import re
 import sys
-from collections import Counter
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -11,14 +10,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.data.x_client import XExportAdapter
 from app.knowledge.kol_pipeline import KOLPipeline
-from app.knowledge.strategy_store import StrategyStore
-from app.storage.db import engine, init_db
-from app.storage.repositories import KOLPostRepository
-from sqlmodel import Session
+from app.knowledge.kol_persistence import persist_posts
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Batch classify 6 KOL export files and generate a report.")
+    parser = argparse.ArgumentParser(description="Batch classify KOL export files and generate a report.")
     parser.add_argument(
         "inputs",
         nargs="+",
@@ -36,7 +32,6 @@ def main() -> None:
     files = expand_inputs(args.inputs)
     adapter = XExportAdapter()
     pipeline = KOLPipeline()
-    init_db()
 
     report = {
         "files": [],
@@ -57,64 +52,42 @@ def main() -> None:
     author_cards: dict[str, list] = defaultdict(list)
     author_files: dict[str, set[str]] = defaultdict(set)
 
-    with Session(engine) as session:
-        repo = KOLPostRepository(session)
-        store = StrategyStore()
+    for file_path in files:
+        raw_posts = adapter.load_raw_posts(file_path, args.input_format)
+        result = pipeline.run(raw_posts)
+        filtered_cards = filter_strategy_cards(result.cards, min_source_posts=args.min_card_posts)
+        report["files"].append(
+            {
+                "file": str(file_path),
+                "input_posts": len(raw_posts),
+                "unique_posts": result.unique_post_count,
+                "kept_posts": len(result.kept_posts),
+                "rejected_posts": len(result.rejected_posts),
+                "clusters": len(result.clusters),
+                "cards": len(filtered_cards),
+                "raw_cards": len(result.cards),
+                "card_names": [card.name for card in filtered_cards],
+            }
+        )
 
-        for file_path in files:
-            raw_posts = adapter.load_raw_posts(file_path, args.input_format)
-            result = pipeline.run(raw_posts)
-            filtered_cards = filter_strategy_cards(result.cards, min_source_posts=args.min_card_posts)
-            report["files"].append(
-                {
-                    "file": str(file_path),
-                    "input_posts": len(raw_posts),
-                    "unique_posts": len(pipeline.deduplicate(raw_posts)),
-                    "kept_posts": len(result.kept_posts),
-                    "rejected_posts": len(result.rejected_posts),
-                    "clusters": len(result.clusters),
-                    "cards": len(filtered_cards),
-                    "raw_cards": len(result.cards),
-                    "card_names": [card.name for card in filtered_cards],
-                }
-            )
+        report["totals"]["input_posts"] += len(raw_posts)
+        report["totals"]["unique_posts"] += result.unique_post_count
+        report["totals"]["kept_posts"] += len(result.kept_posts)
+        report["totals"]["rejected_posts"] += len(result.rejected_posts)
+        report["totals"]["clusters"] += len(result.clusters)
+        report["totals"]["cards"] += len(filtered_cards)
 
-            report["totals"]["input_posts"] += len(raw_posts)
-            report["totals"]["unique_posts"] += len(pipeline.deduplicate(raw_posts))
-            report["totals"]["kept_posts"] += len(result.kept_posts)
-            report["totals"]["rejected_posts"] += len(result.rejected_posts)
-            report["totals"]["clusters"] += len(result.clusters)
-            report["totals"]["cards"] += len(filtered_cards)
+        for post in result.kept_posts:
+            author_counter[post.author] += 1
+            author_posts[post.author].append(post)
+            author_files[post.author].add(str(file_path))
+            for symbol in post.symbols:
+                symbol_counter[symbol] += 1
+        for card in filtered_cards:
+            author_cards[card.creator].append(card)
 
-            for post in result.kept_posts:
-                author_counter[post.author] += 1
-                author_posts[post.author].append(post)
-                author_files[post.author].add(str(file_path))
-                for symbol in post.symbols:
-                    symbol_counter[symbol] += 1
-            for card in filtered_cards:
-                author_cards[card.creator].append(card)
-
-            if args.persist:
-                for post in result.kept_posts:
-                    repo.save_post(
-                        strategy_name=post.author,
-                        author=post.author,
-                        source=post.source,
-                        text=post.text,
-                        created_at=post.created_at,
-                        url=post.url,
-                        likes=post.likes,
-                        reposts=post.reposts,
-                        replies=post.replies,
-                        views=post.views,
-                        symbols=post.symbols,
-                        tags=post.tags,
-                        raw_payload=post.model_dump_json(),
-                    )
-                for card in filtered_cards:
-                    store.save(card)
-                    store.save_markdown(card)
+        if args.persist:
+            persist_posts(result.kept_posts, cards=filtered_cards)
 
     report["top_symbols"] = symbol_counter.most_common(10)
     report["top_authors"] = author_counter.most_common(10)

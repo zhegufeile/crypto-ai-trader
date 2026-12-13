@@ -87,6 +87,33 @@ def test_execution_engine_routes_management_to_live_trader():
     assert fake_live.update_called is True
 
 
+def test_live_profit_lock_uses_mark_price_and_closes_the_entire_trade(monkeypatch):
+    trader = BinanceLiveTrader(Settings(_env_file=None, use_simulation=False, simulation_fee_rate=0.0004))
+    trade = trader.prepare_trade(build_signal(), 200)
+    marks = iter([102500, 101900])
+    closes = []
+    monkeypatch.setattr(
+        trader, "_get_position_risk",
+        lambda symbol: {"positionAmt": "0.002", "markPrice": next(marks)},
+    )
+    monkeypatch.setattr(trader, "_ensure_exchange_protection", lambda trade: None)
+    monkeypatch.setattr(trader, "_reduce_only_close", lambda *args: closes.append(args))
+
+    trader.update_trade(trade, MarketSnapshot(symbol=trade.symbol, price=100000))
+    assert trade.current_stop_loss == trade.tp1_price == 102000
+    assert trade.remaining_notional_usdt == 200
+    assert not closes
+
+    snapshot = MarketSnapshot(symbol=trade.symbol, price=103000)
+    trader.update_trade(trade, snapshot)
+    assert closes == [(trade.symbol, "long", 1.0)]
+    assert trade.closed_at == snapshot.timestamp
+    assert trade.exit_reason == "take profit lock retraced at tp1"
+    assert trade.remaining_notional_usdt == trade.remaining_quantity == 0
+    assert trade.realized_pnl_usdt == 4
+    assert trade.fees_paid_usdt == 0.08
+
+
 def test_live_trader_stop_order_uses_close_position_without_quantity(monkeypatch):
     trader = BinanceLiveTrader(settings=Settings(use_simulation=False, live_trading_enabled=True))
     captured = {}
@@ -297,15 +324,12 @@ def test_live_trader_cancel_protection_orders_uses_algo_endpoint(monkeypatch):
     ]
 
 
-def test_live_trader_reduce_only_close_clears_algo_orders_first(monkeypatch):
+def test_live_trader_reduce_only_close_preserves_stop_until_flat(monkeypatch):
     trader = BinanceLiveTrader(settings=Settings(use_simulation=False, live_trading_enabled=True))
     captured: list[tuple[str, str, dict[str, object], bool]] = []
 
-    monkeypatch.setattr(
-        trader,
-        "_get_position_risk",
-        lambda symbol: {"positionAmt": "2.5"},
-    )
+    positions = iter([{"positionAmt": "2.5"}, {"positionAmt": "0"}])
+    monkeypatch.setattr(trader, "_get_position_risk", lambda symbol: next(positions))
     monkeypatch.setattr(
         trader,
         "_get_symbol_rules",
@@ -321,9 +345,8 @@ def test_live_trader_reduce_only_close_clears_algo_orders_first(monkeypatch):
 
     trader._reduce_only_close("BTCUSDT", "long", 1.0)
 
-    assert captured[0] == ("DELETE", "/fapi/v1/algoOpenOrders", {"symbol": "BTCUSDT"}, True)
     assert captured[1] == ("DELETE", "/fapi/v1/algoOpenOrders", {"symbol": "BTCUSDT"}, True)
-    assert captured[2][0:3] == (
+    assert captured[0][0:3] == (
         "POST",
         "/fapi/v1/order",
         {

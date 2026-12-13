@@ -17,6 +17,7 @@ from app.api import (
 )
 from app.config import get_settings
 from app.core.scheduler import build_scheduler
+from app.core.api_security import require_api_auth
 from app.logging_config import configure_logging
 from app.storage.db import init_db
 
@@ -36,6 +37,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Crypto AI Trader", version="0.1.0", lifespan=lifespan)
+app.middleware("http")(require_api_auth)
 
 settings = get_settings()
 frontend_origins = [

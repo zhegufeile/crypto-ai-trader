@@ -38,6 +38,9 @@ class FakeTradeRepo:
     def list_recent_closed_trades(self):
         return []
 
+    def realized_pnl_since(self, cutoff):
+        return 0.0
+
     def save_trade(self, trade):
         return trade
 

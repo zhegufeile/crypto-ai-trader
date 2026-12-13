@@ -15,6 +15,10 @@ class PipelineResult:
     clusters: dict[str, list[RawKOLPost]]
     cards: list[StrategyCard]
 
+    @property
+    def unique_post_count(self) -> int:
+        return len(self.kept_posts) + len(self.rejected_posts)
+
 
 class KOLPipeline:
     def deduplicate(self, posts: list[RawKOLPost]) -> list[RawKOLPost]:

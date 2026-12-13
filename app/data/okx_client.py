@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from typing import Any, Protocol
 
+from app.data.onchainos_values import normalize_symbol, optional_float, to_float
+
 
 class OnchainSignalAdapter(Protocol):
     async def get_symbol_signal_map(self, symbols: list[str]) -> dict[str, dict[str, Any]]: ...
@@ -39,12 +41,12 @@ class OKXClient:
             items = payload.get("signals", payload.get("items", []))
         else:
             items = payload
-        requested = {self._normalize_symbol(symbol) for symbol in symbols}
+        requested = {normalize_symbol(symbol) for symbol in symbols}
         signal_map: dict[str, dict[str, Any]] = {}
         for item in items:
             if not isinstance(item, dict):
                 continue
-            normalized = self._normalize_symbol(
+            normalized = normalize_symbol(
                 str(item.get("symbol") or item.get("token_symbol") or item.get("token") or "")
             )
             if not normalized or normalized not in requested:
@@ -63,12 +65,12 @@ class OKXClient:
             items = payload.get("risks", payload.get("items", []))
         else:
             items = payload
-        requested = {self._normalize_symbol(symbol) for symbol in symbols}
+        requested = {normalize_symbol(symbol) for symbol in symbols}
         risk_map: dict[str, dict[str, Any]] = {}
         for item in items:
             if not isinstance(item, dict):
                 continue
-            normalized = self._normalize_symbol(
+            normalized = normalize_symbol(
                 str(item.get("symbol") or item.get("token_symbol") or item.get("token") or "")
             )
             if not normalized or normalized not in requested:
@@ -82,17 +84,17 @@ class OKXClient:
         if isinstance(wallet_types, str):
             wallet_types = [part.strip() for part in wallet_types.split(",") if part.strip()]
         return {
-            "symbol": OKXClient._normalize_symbol(
+            "symbol": normalize_symbol(
                 str(item.get("symbol") or item.get("token_symbol") or item.get("token") or "")
             ),
-            "signal_score": OKXClient._to_float(
+            "signal_score": to_float(
                 item.get("signal_score") or item.get("signalScore") or item.get("score") or 0
             ),
             "wallet_count": int(item.get("wallet_count") or item.get("walletCount") or 0),
-            "buy_amount_usd": OKXClient._to_float(
+            "buy_amount_usd": to_float(
                 item.get("buy_amount_usd") or item.get("buyAmountUsd") or item.get("amountUsd") or 0
             ),
-            "sold_ratio_percent": OKXClient._optional_float(
+            "sold_ratio_percent": optional_float(
                 item.get("sold_ratio_percent") or item.get("soldRatioPercent")
             ),
             "wallet_types": [str(part).strip() for part in wallet_types if str(part).strip()],
@@ -107,49 +109,25 @@ class OKXClient:
         normalized_tags = [str(tag).strip() for tag in tags if str(tag).strip()]
         risk_level = str(item.get("risk_level") or item.get("riskLevel") or item.get("riskControlLevel") or "unknown")
         return {
-            "symbol": OKXClient._normalize_symbol(
+            "symbol": normalize_symbol(
                 str(item.get("symbol") or item.get("token_symbol") or item.get("token") or "")
             ),
             "risk_level": risk_level,
             "risk_tags": normalized_tags,
             "honeypot": bool(item.get("honeypot") or "honeypot" in {tag.lower() for tag in normalized_tags}),
             "is_safe_buy": item.get("is_safe_buy"),
-            "top10_holder_percent": OKXClient._optional_float(
+            "top10_holder_percent": optional_float(
                 item.get("top10_holder_percent") or item.get("top10HolderPercent")
             ),
-            "dev_holding_percent": OKXClient._optional_float(
+            "dev_holding_percent": optional_float(
                 item.get("dev_holding_percent") or item.get("devHoldingPercent")
             ),
-            "bundle_holding_percent": OKXClient._optional_float(
+            "bundle_holding_percent": optional_float(
                 item.get("bundle_holding_percent") or item.get("bundleHoldingPercent")
             ),
-            "suspicious_holding_percent": OKXClient._optional_float(
+            "suspicious_holding_percent": optional_float(
                 item.get("suspicious_holding_percent") or item.get("suspiciousHoldingPercent")
             ),
-            "liquidity_usd": OKXClient._optional_float(item.get("liquidity_usd") or item.get("liquidityUsd")),
+            "liquidity_usd": optional_float(item.get("liquidity_usd") or item.get("liquidityUsd")),
             "chain": str(item.get("chain") or item.get("chainName") or ""),
         }
-
-    @staticmethod
-    def _normalize_symbol(symbol: str) -> str:
-        cleaned = symbol.strip().upper().lstrip("$")
-        for quote in ("USDT", "USDC", "USD", "PERP"):
-            if cleaned.endswith(quote) and len(cleaned) > len(quote):
-                return cleaned[: -len(quote)]
-        return cleaned
-
-    @staticmethod
-    def _to_float(value: Any) -> float:
-        try:
-            return float(value or 0)
-        except (TypeError, ValueError):
-            return 0.0
-
-    @staticmethod
-    def _optional_float(value: Any) -> float | None:
-        if value in (None, "", "null"):
-            return None
-        try:
-            return float(value)
-        except (TypeError, ValueError):
-            return None

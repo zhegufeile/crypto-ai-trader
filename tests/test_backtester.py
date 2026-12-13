@@ -59,6 +59,7 @@ async def test_backtester_calculates_metrics_and_updates_card(tmp_path):
     assert outcomes[0].sample_size == 1
     assert outcomes[0].tp1_hit_rate >= 0
     assert outcomes[0].avg_hold_hours >= 0
-    assert metrics[0].strategy_name == "btc_booster"
-    assert metrics[0].sample_size == 1
-    assert metrics[0].tp1_hit_rate >= 0
+    metric = next(item for item in metrics if item.strategy_name == "btc_booster")
+    assert metric.strategy_name == "btc_booster"
+    assert metric.sample_size == 1
+    assert metric.tp1_hit_rate >= 0

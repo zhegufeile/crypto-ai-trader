@@ -1,7 +1,7 @@
 import json
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlmodel import Session, select, update
 
 from app.core.simulator import SimulatedTrade
@@ -120,8 +120,10 @@ class TradeRepository:
         )
         return [self._to_trade_model(record) for record in self.session.exec(statement).all()]
 
-    def list_all_trades(self, limit: int = 100) -> list[SimulatedTrade]:
-        statement = select(SimTradeRecord).order_by(SimTradeRecord.opened_at.desc()).limit(limit)
+    def list_all_trades(self, limit: int | None = 100) -> list[SimulatedTrade]:
+        statement = select(SimTradeRecord).order_by(SimTradeRecord.opened_at.desc())
+        if limit is not None:
+            statement = statement.limit(limit)
         return [self._to_trade_model(record) for record in self.session.exec(statement).all()]
 
     def list_recent_closed_trades(self, limit: int = 20) -> list[SimulatedTrade]:
@@ -132,6 +134,12 @@ class TradeRepository:
             .limit(limit)
         )
         return [self._to_trade_model(record) for record in self.session.exec(statement).all()]
+
+    def realized_pnl_since(self, cutoff: datetime) -> float:
+        statement = select(func.sum(SimTradeRecord.realized_pnl_usdt - SimTradeRecord.fees_paid_usdt)).where(
+            SimTradeRecord.status == "closed", SimTradeRecord.closed_at >= cutoff
+        )
+        return float(self.session.exec(statement).one() or 0)
 
     def delete_all(self) -> int:
         records = list(self.session.exec(select(SimTradeRecord)).all())

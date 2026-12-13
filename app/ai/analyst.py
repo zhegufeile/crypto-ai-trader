@@ -1,15 +1,16 @@
+from app.ai.scorer import setup_quality
 from app.data.schema import AnalysisResult, Candidate, Direction, StructureType
 
 
 class RuleBasedAnalyst:
-    """Deterministic analyst used until an LLM key and prompt workflow are configured."""
+    """Deterministic analysis of the candidate and its market context."""
 
     def analyze(self, candidate: Candidate) -> AnalysisResult:
         snapshot = candidate.snapshot
         structure = self._infer_structure(candidate)
         direction = self._infer_direction(snapshot, structure)
-        confidence = self._estimate_confidence(candidate)
-        rr = self._estimate_rr(candidate)
+        confidence = self._estimate_confidence(candidate, direction)
+        rr = self._estimate_rr(candidate, direction)
         entry = snapshot.price
         stop_pct = self._stop_pct(candidate, structure)
         target_pct = stop_pct * rr
@@ -36,13 +37,18 @@ class RuleBasedAnalyst:
     @staticmethod
     def _infer_structure(candidate: Candidate) -> StructureType:
         change = candidate.snapshot.price_change_pct_24h
+        # A channel-break card must wait for confirmation even in a pullback regime.
+        if "confirmed_channel_break" in candidate.tags:
+            return StructureType.BREAKOUT
         if candidate.snapshot.market_regime == "uptrend_pullback" and candidate.snapshot.retest_quality_score >= 0.6:
+            return StructureType.PULLBACK
+        if candidate.snapshot.market_regime == "downtrend_retest" and candidate.snapshot.retest_quality_score >= 0.6:
             return StructureType.PULLBACK
         if change >= 4 or (
             change <= -4
             and (candidate.snapshot.breakout_acceptance_score or 0.0) >= 0.7
             and candidate.snapshot.follow_through_score >= 0.7
-            and (candidate.snapshot.relative_volume_ratio or 0.0) >= 1.5
+            and (candidate.snapshot.expansion_volume_ratio or 0.0) >= 1.5
         ):
             return StructureType.BREAKOUT
         if abs(change) >= 6:
@@ -65,6 +71,14 @@ class RuleBasedAnalyst:
         ):
             return Direction.LONG
         if (
+            structure == StructureType.PULLBACK
+            and snapshot.market_regime == "downtrend_retest"
+            and htf_bias <= -0.2
+            and snapshot.relative_weakness_score >= 0.6
+            and snapshot.retest_quality_score >= 0.6
+        ):
+            return Direction.SHORT
+        if (
             structure in {StructureType.BREAKOUT, StructureType.MOMENTUM}
             and htf_bias >= 0.2
             and snapshot.follow_through_score >= 0.55
@@ -75,16 +89,20 @@ class RuleBasedAnalyst:
         return Direction.LONG if snapshot.price_change_pct_24h >= 0 else Direction.SHORT
 
     @staticmethod
-    def _estimate_rr(candidate: Candidate) -> float:
+    def _estimate_rr(candidate: Candidate, direction: Direction) -> float:
         snapshot = candidate.snapshot
         base = 1.4
         if snapshot.quote_volume_24h > 100_000_000:
             base += 0.4
         if snapshot.funding_rate is not None and abs(snapshot.funding_rate) < 0.0005:
             base += 0.3
-        if snapshot.btc_trend in {"up", "flat"}:
+        if (direction == Direction.LONG and snapshot.btc_trend in {"up", "flat"}) or (
+            direction == Direction.SHORT and snapshot.btc_trend in {"down", "flat"}
+        ):
             base += 0.3
-        if snapshot.relative_strength_score >= 0.6:
+        if (direction == Direction.LONG and snapshot.relative_strength_score >= 0.6) or (
+            direction == Direction.SHORT and snapshot.relative_weakness_score >= 0.6
+        ):
             base += 0.3
         if snapshot.follow_through_score >= 0.55:
             base += 0.2
@@ -95,17 +113,15 @@ class RuleBasedAnalyst:
         return round(min(base, 4.0), 2)
 
     @staticmethod
-    def _estimate_confidence(candidate: Candidate) -> float:
+    def _estimate_confidence(candidate: Candidate, direction: Direction | None = None) -> float:
         snapshot = candidate.snapshot
-        confidence = 0.35 + candidate.hard_score / 180
-        if snapshot.market_regime in {"trend_or_acceleration", "uptrend_pullback"}:
+        if direction is None:
+            direction = RuleBasedAnalyst._infer_direction(snapshot, RuleBasedAnalyst._infer_structure(candidate))
+        confidence = 0.35 + 0.34 * candidate.hard_score / 100 + 0.22 * setup_quality(snapshot, direction)
+        if snapshot.market_regime in {"trend_or_acceleration", "uptrend_pullback", "downtrend_retest"}:
             confidence += 0.04
         if snapshot.market_regime == "range_or_chop":
             confidence -= 0.10
-        if snapshot.relative_strength_score >= 0.6:
-            confidence += 0.04
-        if snapshot.follow_through_score >= 0.55:
-            confidence += 0.03
         if snapshot.reversal_stage == "late_reversal":
             confidence -= 0.08
         return round(max(0.05, min(confidence, 0.95)), 3)

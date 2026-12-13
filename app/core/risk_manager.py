@@ -70,16 +70,14 @@ class RiskManager:
         ):
             reasons.append("follow-through is too weak for an expansion setup")
         if analysis.structure.value in {"breakout", "momentum"}:
-            if (
-                candidate.snapshot.breakout_acceptance_score is not None
-                and candidate.snapshot.breakout_acceptance_score < self.settings.min_breakout_acceptance_score
-            ):
+            acceptance = candidate.snapshot.breakout_acceptance_score or 0.0
+            if not (0 < acceptance <= 1 and acceptance >= self.settings.min_breakout_acceptance_score):
                 reasons.append("breakout acceptance is too weak")
-            if (
-                candidate.snapshot.relative_volume_ratio is not None
-                and candidate.snapshot.relative_volume_ratio < self.settings.min_relative_volume_ratio
-            ):
+            volume = candidate.snapshot.expansion_volume_ratio or 0.0
+            if not volume >= max(1.0, self.settings.min_relative_volume_ratio):
                 reasons.append("relative volume does not confirm the expansion")
+            if (candidate.snapshot.price_change_pct_24h < 0) != (analysis.direction == Direction.SHORT):
+                reasons.append("breakout was confirmed in the opposite direction")
             if (
                 candidate.snapshot.distance_from_vwap_atr is not None
                 and candidate.snapshot.distance_from_vwap_atr > self.settings.max_distance_from_vwap_atr
@@ -97,8 +95,20 @@ class RiskManager:
             and candidate.snapshot.htf_trend_bias < self.settings.min_htf_trend_bias
         ):
             reasons.append("higher timeframe trend is too weak for a pullback reclaim")
-        if candidate.snapshot.relative_strength_score < 0.35:
+        if (
+            analysis.structure.value == "pullback"
+            and candidate.snapshot.market_regime == "downtrend_retest"
+            and candidate.snapshot.htf_trend_bias is not None
+            and candidate.snapshot.htf_trend_bias > -self.settings.min_htf_trend_bias
+        ):
+            reasons.append("higher timeframe trend is too weak for a bearish retest")
+        if analysis.direction == Direction.LONG and candidate.snapshot.relative_strength_score < 0.35:
             reasons.append("relative strength is too weak")
+        if (
+            analysis.direction == Direction.SHORT
+            and candidate.snapshot.relative_weakness_score < self.settings.min_relative_weakness_score
+        ):
+            reasons.append("relative weakness is too weak for a short setup")
         if candidate.snapshot.onchain_honeypot:
             reasons.append("onchain security flags this token as honeypot")
         if candidate.snapshot.onchain_is_safe_buy is False:
@@ -108,11 +118,27 @@ class RiskManager:
         if candidate.snapshot.onchain_liquidity_usd is not None and candidate.snapshot.onchain_liquidity_usd < 10_000:
             reasons.append("onchain liquidity is too low")
 
+        position_scale = self._volatility_position_scale(candidate)
+        decision_reasons = reasons or ["risk checks passed"]
+        if not reasons and position_scale < 1.0:
+            decision_reasons.append(f"position scaled to {position_scale:.0%} for volatility targeting")
+
         return RiskDecision(
             allowed=not reasons,
-            reasons=reasons or ["risk checks passed"],
-            position_notional_usdt=self.settings.max_position_notional_usdt if not reasons else 0,
+            reasons=decision_reasons,
+            position_notional_usdt=(
+                round(self.settings.max_position_notional_usdt * position_scale, 4)
+                if not reasons
+                else 0
+            ),
         )
+
+    def _volatility_position_scale(self, candidate: Candidate) -> float:
+        atr_pct = candidate.snapshot.atr_pct
+        if atr_pct is None or atr_pct <= 0:
+            return 1.0
+        raw_scale = self.settings.target_intraday_atr_pct / atr_pct
+        return max(self.settings.min_volatility_position_scale, min(raw_scale, 1.0))
 
     @staticmethod
     def _count_active_direction(active_trades: list[SimulatedTrade], direction: str) -> int:
@@ -130,18 +156,23 @@ class RiskManager:
                 return True
         return False
 
-    @staticmethod
-    def _consecutive_losses(recent_closed_trades: list[SimulatedTrade]) -> int:
+    def _consecutive_losses(self, recent_closed_trades: list[SimulatedTrade]) -> int:
         ordered = sorted(
             recent_closed_trades,
             key=lambda trade: trade.closed_at or trade.updated_at or datetime.min.replace(tzinfo=UTC),
             reverse=True,
         )
         streak = 0
+        cooldown = self.settings.simulation_loss_cooldown_minutes
+        cutoff = datetime.now(UTC) - timedelta(minutes=cooldown) if self.settings.use_simulation and cooldown else None
         for trade in ordered:
-            if trade.realized_pnl_usdt < 0:
+            if trade.status != "closed":
+                continue
+            if cutoff and not streak and (trade.closed_at or trade.updated_at) <= cutoff:
+                break
+            if trade.net_realized_pnl_usdt < 0:
                 streak += 1
                 continue
-            if trade.realized_pnl_usdt > 0:
+            if trade.net_realized_pnl_usdt > 0:
                 break
         return streak

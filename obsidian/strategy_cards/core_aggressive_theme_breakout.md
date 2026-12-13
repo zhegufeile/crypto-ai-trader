@@ -1,10 +1,10 @@
 # core_aggressive_theme_breakout
 
-- description: Aggressive core card for strong relative-strength coins during narrative acceleration. It favors clean momentum, sector/theme leadership, and fast follow-through, while still requiring liquidity and basic risk gates from the system.
+- description: Legacy aggressive breakout card retained for observation only. Live simulation evidence showed weak win rate and negative average R, so it must not open trades in core or candidate modes until a stricter replacement proves itself.
 - market: any
 - timeframe: intraday
 - creator: manual_consolidation
-- confidence_bias: 0.18
+- confidence_bias: 0.04
 - preferred_symbols: none
 - avoided_symbols: none
 - preferred_market_states: trend_or_acceleration
@@ -15,8 +15,8 @@
 - historical_win_rate: unknown
 - historical_rr: unknown
 - sample_size: 0
-- strategy_tier: core
-- tier_score: 74.0
-- tier_rationale: keeps the highest-conviction momentum components from prior KOL and social cards | uses relative strength and trend regime as the main quality filters | still leaves enough room for trades during genuine theme acceleration
-- tags: core, aggressive, theme, breakout, momentum, relative-strength
+- strategy_tier: watchlist
+- tier_score: 18.0
+- tier_rationale: demoted after 94 simulation samples produced a 40.43 percent win rate | average result was negative at approximately minus 0.022R per trade | kept only as a baseline while the closed-candle breakout-retest replacement is validated
+- tags: watchlist, legacy, aggressive, theme, breakout, momentum, relative-strength
 - source_posts: 0

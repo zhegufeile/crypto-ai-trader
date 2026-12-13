@@ -76,6 +76,8 @@ def test_signal_engine_applies_kol_card_bonus(tmp_path: Path):
             funding_rate=0.0001,
             btc_trend="up",
             market_regime="trend_or_acceleration",
+            breakout_acceptance_score=0.72,
+            relative_volume_ratio=1.5,
         ),
         hard_score=40,
     )
@@ -121,6 +123,8 @@ def test_signal_engine_prioritizes_core_cards_over_watchlist(tmp_path: Path):
             funding_rate=0.0001,
             btc_trend="up",
             market_regime="trend_or_acceleration",
+            breakout_acceptance_score=0.72,
+            relative_volume_ratio=1.5,
         ),
         hard_score=40,
     )

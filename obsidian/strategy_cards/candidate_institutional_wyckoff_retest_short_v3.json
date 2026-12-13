@@ -1,0 +1,23 @@
+{
+  "name": "candidate_institutional_wyckoff_retest_short_v3",
+  "description": "Balanced institutional-style short continuation candidate. It preserves the v2 trend, breadth, volatility, breakdown and retest controls, rejects only explicit high-volume/no-progress effort-result failures, and treats other Wyckoff volume-price evidence as score support rather than mandatory gates.",
+  "market": "bearish",
+  "timeframe": "intraday",
+  "creator": "institutional_wyckoff_research_2026_07_30",
+  "confidence_bias": 0.07,
+  "preferred_symbols": [],
+  "avoided_symbols": [],
+  "preferred_market_states": ["downtrend_retest", "trend_or_acceleration"],
+  "entry_conditions": ["cross_sectional_momentum_laggard", "market_breadth_bearish", "risk_adjusted_downtrend_aligned", "volatility_regime_normal", "breakout", "volume_expansion", "breakout_retest_near_trigger", "confirmed_follow_through", "htf_downtrend_aligned", "relative_weakness_leader", "btc_backdrop_bearish", "wyckoff_effort_result_healthy", "funding_not_overheated", "confluence_gate_passed"],
+  "exit_conditions": ["stop_loss_hit", "take_profit_lock_retrace", "breakdown_acceptance_lost", "follow_through_breaks"],
+  "invalidation_conditions": ["failed_follow_through_after_breakout", "range_or_chop", "liquidity_deteriorates"],
+  "risk_notes": ["Wyckoff confirmation is balanced: only explicit high-volume/no-progress behavior is a hard rejection; strong breakdown effort, low-effort retest and aligned taker flow are bonuses.", "Do not open a basket of highly correlated shorts; same-direction exposure caps remain strict.", "Start a fresh forward-simulation cohort and do not merge v1 or v2 results."],
+  "historical_win_rate": null,
+  "historical_rr": null,
+  "sample_size": 0,
+  "tags": ["candidate", "v3", "institutional-style", "wyckoff-balanced", "short", "momentum", "market-breadth", "volatility-managed", "breakdown", "retest"],
+  "source_posts": 0,
+  "strategy_tier": "candidate",
+  "tier_score": 50.0,
+  "tier_rationale": ["adds falsifiable effort-versus-result protection without requiring every Wyckoff confirmation at once", "retains completed-candle institutional momentum and risk controls", "keeps candidate status until project-specific forward evidence exists"]
+}

@@ -1,7 +1,5 @@
 import json
 
-import httpx
-
 from app.config import get_settings
 from app.core.live_trader import BinanceLiveTrader
 

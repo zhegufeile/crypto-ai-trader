@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     env: str = "dev"
     use_simulation: bool = True
     live_trading_enabled: bool = False
+    admin_api_token: str | None = None
     scheduler_enabled: bool = True
     database_url: str = "sqlite:///./crypto_ai_trader.db"
 
@@ -22,6 +23,16 @@ class Settings(BaseSettings):
     min_rr: float = 2.0
     min_volume_usdt: float = 50_000_000
     min_relative_strength_score: float = 0.58
+    min_relative_weakness_score: float = 0.58
+    min_cross_sectional_leader_percentile: float = 0.80
+    max_cross_sectional_laggard_percentile: float = 0.20
+    min_btc_relative_momentum_pct: float = 1.0
+    min_long_market_breadth: float = 0.55
+    max_short_market_breadth: float = 0.45
+    min_risk_adjusted_trend_score: float = 0.25
+    max_intraday_atr_pct: float = 0.025
+    target_intraday_atr_pct: float = 0.01
+    min_volatility_position_scale: float = 0.25
     min_follow_through_score: float = 0.45
     min_retest_quality_score: float = 0.52
     min_breakout_acceptance_score: float = 0.55
@@ -40,19 +51,28 @@ class Settings(BaseSettings):
     aggressive_breakout_min_relative_volume_ratio: float = 1.8
     live_force_immediate_entry_for_testing: bool = False
     signal_strategy_tier_mode: str = "core+candidate"
+    signal_strategy_card_allowlist: list[str] = Field(default_factory=list)
+    strategy_trial_target_win_rate: float = 0.70
+    strategy_trial_preferred_win_rate: float = 0.75
+    strategy_trial_exceptional_win_rate: float = 0.84
+    strategy_trial_min_confidence_bound: float = 0.60
+    strategy_trial_min_closed_trades: int = 100
+    strategy_trial_confidence_z: float = 1.96
+    strategy_trial_require_confidence_bound: bool = True
     core_strategy_bonus_multiplier: float = 1.4
     candidate_strategy_bonus_multiplier: float = 1.0
     watchlist_strategy_bonus_multiplier: float = 0.45
     tier_score_bonus_scale: float = 0.06
 
-    simulation_starting_balance_usdt: float = 10000
+    simulation_starting_balance_usdt: float = 5000
     simulation_fee_rate: float = 0.0004
-    max_position_notional_usdt: float = 100
-    max_open_positions: int = 3
-    max_same_direction_positions: int = 2
-    max_same_structure_positions: int = 2
+    max_position_notional_usdt: float = 800
+    max_open_positions: int = 5
+    max_same_direction_positions: int = 4
+    max_same_structure_positions: int = 5
     daily_max_loss_usdt: float = 50
     max_consecutive_losses: int = 2
+    simulation_loss_cooldown_minutes: int = Field(default=0, ge=0)
     symbol_cooldown_minutes: int = 90
     pending_entry_timeout_minutes: int = 30
     trade_action_circuit_window_minutes: int = 15
@@ -82,10 +102,8 @@ class Settings(BaseSettings):
     min_onchain_signal_score: float = 0.55
     onchain_risk_snapshot_file: str | None = None
 
-    openai_api_key: str | None = None
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
-    discord_webhook_url: str | None = None
     frontend_origins: list[str] = Field(default_factory=list)
 
     def model_post_init(self, __context) -> None:

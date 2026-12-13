@@ -1,3 +1,5 @@
+import pytest
+
 from app.core.simulator import Simulator
 from app.config import Settings
 from app.data.schema import Direction, MarketSnapshot, StructureType, TradeSignal
@@ -50,6 +52,8 @@ def test_simulator_confirms_breakout_then_arms_tp1_profit_lock():
         MarketSnapshot(
             symbol="BTCUSDT",
             price=100.4,
+            breakout_acceptance_score=0.75,
+            relative_volume_ratio=1.4,
             quote_volume_24h=100_000_000,
             price_change_pct_24h=5,
             btc_trend="up",
@@ -59,6 +63,10 @@ def test_simulator_confirms_breakout_then_arms_tp1_profit_lock():
     )
     assert confirmed.status == "open"
     assert confirmed.entry_confirmed is True
+    assert confirmed.entry == 100.4
+    assert confirmed.quantity == confirmed.remaining_quantity == round(100 / 100.4, 8)
+    assert confirmed.unrealized_pnl_usdt == 0
+    assert confirmed.min_price_seen == confirmed.max_price_seen == 100.4
 
     locked = simulator.update_trade(
         confirmed,
@@ -177,6 +185,53 @@ def test_simulator_arms_tp3_and_closes_on_retrace_to_tp3():
     assert closed.exit_reason == "take profit lock retraced at tp3"
 
 
+@pytest.mark.parametrize("side,exit_price", [(Direction.LONG, 93), (Direction.SHORT, 107)])
+def test_simulated_stop_gap_uses_observed_price_and_exit_notional(side, exit_price):
+    signal = build_signal()
+    if side == Direction.SHORT:
+        signal = signal.model_copy(update={"direction": side, "stop_loss": 105, "take_profit": 88})
+    simulator = Simulator(Settings(_env_file=None, live_force_immediate_entry_for_testing=True))
+    trade = simulator.open_trade(signal, 100)
+    simulator.update_trade(trade, MarketSnapshot(symbol=signal.symbol, price=exit_price))
+    assert trade.status == "closed"
+    assert trade.realized_pnl_usdt == -7
+    assert trade.fees_paid_usdt == pytest.approx((100 + exit_price) * simulator.settings.simulation_fee_rate)
+
+
+def test_pending_cannot_fill_on_fallback_failed_breakout_or_after_tp1():
+    simulator = Simulator(Settings(_env_file=None))
+    trade = simulator.open_trade(build_signal(), 100)
+    simulator.update_trade(trade, MarketSnapshot(symbol=trade.symbol, price=100, source="live_trade_fallback"))
+    assert trade.status == "pending_entry"
+    simulator.update_trade(trade, MarketSnapshot(symbol=trade.symbol, price=100))
+    assert trade.status == "pending_entry"
+    simulator.update_trade(trade, MarketSnapshot(symbol=trade.symbol, price=101, breakout_acceptance_score=0))
+    assert trade.status != "open"
+    trade = simulator.open_trade(build_signal(), 100)
+    simulator.update_trade(trade, MarketSnapshot(symbol=trade.symbol, price=105, breakout_acceptance_score=0.8))
+    assert trade.status == "cancelled"
+    assert trade.fees_paid_usdt == 0
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_pending_cancels_if_confirmation_price_no_longer_meets_min_rr(side):
+    simulator = Simulator(Settings(_env_file=None, min_rr=2))
+    signal = build_signal()
+    if side < 0:
+        signal = signal.model_copy(update={"direction": Direction.SHORT, "stop_loss": 105, "take_profit": 88})
+    trade = simulator.open_trade(signal, 100)
+    snapshot = MarketSnapshot(
+        symbol=trade.symbol, price=100 + side, price_change_pct_24h=side * 5,
+        breakout_acceptance_score=0.8, breakout_volume_ratio=1.5, follow_through_score=0.7,
+    )
+    simulator.update_trade(trade, snapshot)
+    assert trade.status == "cancelled"
+    assert "reward/risk" in trade.exit_reason
+    assert not trade.entry_confirmed
+    assert trade.remaining_notional_usdt == trade.remaining_quantity == trade.remaining_size_pct == 0
+    assert trade.fees_paid_usdt == 0
+
+
 def test_simulator_trails_above_target_with_atr_after_price_runs():
     simulator = Simulator(settings=Settings(live_force_immediate_entry_for_testing=False, target_trailing_atr_multiplier=1.5))
     trade = simulator.open_trade(build_signal(), 100)
@@ -257,7 +312,8 @@ def test_simulator_exits_when_security_risk_flips_critical():
     assert closed.exit_reason == "security risk invalidated the trade"
 
 
-def test_simulator_cancels_pending_trade_after_timeout():
+@pytest.mark.parametrize("source", ["binance", "live_trade_fallback"])
+def test_simulator_cancels_pending_trade_after_timeout(source):
     simulator = Simulator(settings=Settings(live_force_immediate_entry_for_testing=False))
     trade = simulator.open_trade(build_signal(), 100)
     trade.opened_at = trade.opened_at.replace(year=trade.opened_at.year - 1)
@@ -267,6 +323,7 @@ def test_simulator_cancels_pending_trade_after_timeout():
         MarketSnapshot(
             symbol="BTCUSDT",
             price=100.1,
+            source=source,
             quote_volume_24h=100_000_000,
             price_change_pct_24h=5,
             btc_trend="up",

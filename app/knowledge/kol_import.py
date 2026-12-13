@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
+from pathlib import Path
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -58,3 +60,63 @@ def extract_symbols_from_text(text: str) -> list[str]:
 def from_legacy_text(text: str, author: str = "unknown", source: str = "text") -> RawKOLPost:
     symbols = extract_symbols_from_text(text)
     return RawKOLPost(author=author, text=text, symbols=symbols, source=source)
+
+
+def load_posts(path: Path, input_format: str = "auto") -> list[RawKOLPost]:
+    mode = path.suffix.lower().lstrip(".") if input_format == "auto" else input_format
+    if mode == "json":
+        return _load_json_posts(path)
+    if mode in {"md", "txt"}:
+        return _load_text_posts(path)
+    return [from_legacy_text(path.read_text(encoding="utf-8"), source="legacy_text")]
+
+
+def _load_json_posts(path: Path) -> list[RawKOLPost]:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(payload, dict):
+        payload = payload.get("posts", [])
+    posts: list[RawKOLPost] = []
+    for item in payload:
+        if isinstance(item, str):
+            posts.append(from_legacy_text(item))
+            continue
+        if isinstance(item, dict):
+            text = str(item.get("text", "")).strip()
+            author = str(item.get("author", "unknown"))
+            symbols = item.get("symbols") or extract_symbols_from_text(text)
+            posts.append(
+                RawKOLPost(
+                    author=author,
+                    text=text,
+                    created_at=item.get("created_at"),
+                    url=item.get("url"),
+                    likes=int(item.get("likes", 0) or 0),
+                    reposts=int(item.get("reposts", 0) or 0),
+                    replies=int(item.get("replies", 0) or 0),
+                    views=int(item.get("views", 0) or 0),
+                    symbols=[str(symbol).upper() for symbol in symbols],
+                    tags=[str(tag) for tag in item.get("tags", [])] if item.get("tags") else [],
+                    source=str(item.get("source", "x")),
+                )
+            )
+    return posts
+
+
+def _load_text_posts(path: Path) -> list[RawKOLPost]:
+    posts: list[RawKOLPost] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        if "|" in text:
+            posts.append(_parse_pipe_line(text))
+        else:
+            posts.append(from_legacy_text(text))
+    return posts
+
+
+def _parse_pipe_line(line: str) -> RawKOLPost:
+    parts = [part.strip() for part in line.split("|")]
+    author = parts[0] or "unknown"
+    created_at = parts[1] if len(parts) > 2 else None
+    return RawKOLPost(author=author, created_at=created_at, text=parts[-1], source="text")

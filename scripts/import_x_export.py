@@ -6,10 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.data.x_client import XExportAdapter
 from app.knowledge.kol_pipeline import KOLPipeline
-from app.knowledge.strategy_store import StrategyStore
-from app.storage.db import engine, init_db
-from app.storage.repositories import KOLPostRepository
-from sqlmodel import Session
+from app.knowledge.kol_persistence import persist_posts
 
 
 def main() -> None:
@@ -25,12 +22,12 @@ def main() -> None:
     result = pipeline.run(raw_posts)
 
     if args.persist:
-        persist_result(result.kept_posts, result.cards)
+        persist_posts(result.kept_posts, cards=result.cards)
 
     print(
         {
             "input_posts": len(raw_posts),
-            "unique_posts": len(pipeline.deduplicate(raw_posts)),
+            "unique_posts": result.unique_post_count,
             "kept_posts": len(result.kept_posts),
             "rejected_posts": len(result.rejected_posts),
             "clusters": len(result.clusters),
@@ -38,32 +35,6 @@ def main() -> None:
             "card_names": [card.name for card in result.cards],
         }
     )
-
-
-def persist_result(posts, cards) -> None:
-    init_db()
-    with Session(engine) as session:
-        repo = KOLPostRepository(session)
-        for post in posts:
-            repo.save_post(
-                strategy_name=post.author,
-                author=post.author,
-                source=post.source,
-                text=post.text,
-                created_at=post.created_at,
-                url=post.url,
-                likes=post.likes,
-                reposts=post.reposts,
-                replies=post.replies,
-                views=post.views,
-                symbols=post.symbols,
-                tags=post.tags,
-                raw_payload=post.model_dump_json(),
-            )
-    store = StrategyStore()
-    for card in cards:
-        store.save(card)
-        store.save_markdown(card)
 
 
 if __name__ == "__main__":

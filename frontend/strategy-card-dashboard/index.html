@@ -54,9 +54,9 @@
         <span class="hero-sub">Active and waiting entries</span>
       </article>
       <article class="hero-card">
-        <span class="hero-label">Closed Win Rate</span>
+        <span class="hero-label">New Strategy Win Rate</span>
         <strong id="hero-win-rate">0%</strong>
-        <span class="hero-sub">Resolved trades only</span>
+        <span id="hero-win-rate-target" class="hero-sub">Target 75% after 100 closed trades</span>
       </article>
       <article class="hero-card">
         <span class="hero-label">Fees (24h / Total)</span>
@@ -206,7 +206,8 @@
       </div>
 
       <div class="mode-switch" role="group" aria-label="Strategy tier mode">
-        <button id="diag-mode-core-candidate" class="mode-button active" type="button">Core + Candidate</button>
+        <button id="diag-mode-candidate-only" class="mode-button active" type="button">Candidate Only</button>
+        <button id="diag-mode-core-candidate" class="mode-button" type="button">Core + Candidate</button>
         <button id="diag-mode-core-only" class="mode-button" type="button">Core Only</button>
         <button id="diag-mode-all" class="mode-button" type="button">All Tiers</button>
       </div>

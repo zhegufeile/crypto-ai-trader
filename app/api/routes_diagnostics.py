@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends
 from sqlmodel import Session
 
@@ -20,15 +22,19 @@ async def list_candidate_diagnostics(
 ) -> list[CandidateDiagnostic]:
     collector = MarketCollector(settings=settings)
     engine = SignalEngine(settings=settings)
-    open_positions = len(TradeRepository(session).list_open_trades())
+    repo = TradeRepository(session)
     try:
         candidates = await collector.collect_candidates()
     except Exception:
         return []
     effective_tier_mode = tier_mode or settings.signal_strategy_tier_mode
+    active = repo.list_open_trades()
     diagnostics = engine.diagnose_candidates(
         candidates,
-        open_positions=open_positions,
+        open_positions=len(active),
+        active_trades=active,
+        recent_closed_trades=repo.list_recent_closed_trades(),
+        realized_pnl_today=repo.realized_pnl_since(datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)),
         strategy_tier_mode=effective_tier_mode,
     )
     return diagnostics[:limit]

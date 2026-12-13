@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 
+from app.api.routes_account import _wilson_lower_bound
 from app.core.simulator import SimulatedTrade
 from app.config import Settings
 from app.main import app
@@ -74,6 +75,30 @@ class FakeFeeRepo:
         return 1.1
 
 
+def test_card_trial_and_account_agree_on_net_wins_and_exclude_cancellations(monkeypatch):
+    from app.api.routes_strategy_cards import _build_trade_metrics
+
+    _, trade = FakeTradeRepo(None).list_all_trades()
+    trade.realized_pnl_usdt = 0.05
+    trade.fees_paid_usdt = 0.08
+    cancelled = trade.model_copy(update={"status": "cancelled", "fees_paid_usdt": 0.0})
+    trades = [trade, cancelled]
+    monkeypatch.setattr(FakeTradeRepo, "list_all_trades", lambda self, limit=None: trades)
+    monkeypatch.setattr("app.api.routes_account.TradeRepository", FakeTradeRepo)
+    monkeypatch.setattr("app.api.routes_account.TradeFeeRepository", FakeFeeRepo)
+    monkeypatch.setattr("app.api.routes_account.get_settings", lambda: Settings(
+        _env_file=None, signal_strategy_card_allowlist=[trade.primary_strategy_name],
+    ))
+    payload = TestClient(app).get("/account/summary").json()
+    metrics = _build_trade_metrics(trades)[trade.primary_strategy_name]
+    assert metrics["sample_size"] == 1
+    assert payload["win_rate"] == 0
+    for row in (metrics, payload["strategy_attribution"][0], payload["strategy_trial"],
+                payload["strategy_trial"]["per_strategy"][0]):
+        assert (row["wins"], row["losses"], row["win_rate"]) == (0, 1, 0)
+    assert payload["strategy_trial"]["net_realized_pnl_after_fees_usdt"] == -0.03
+
+
 class FakeLiveTrader:
     def __init__(self, settings=None):
         self.settings = settings
@@ -90,6 +115,27 @@ class FakeLiveTrader:
         }
 
 
+def test_cancelled_entry_does_not_reduce_account_or_strategy_win_rate(monkeypatch):
+    class WithCancelled(FakeTradeRepo):
+        def list_all_trades(self, limit=None):
+            trades = super().list_all_trades(limit)
+            cancelled = trades[1].model_copy(deep=True)
+            cancelled.id = "cancelled-1"
+            cancelled.status = "cancelled"
+            cancelled.realized_pnl_usdt = 0
+            trades.append(cancelled)
+            return trades
+
+    monkeypatch.setattr("app.api.routes_account.TradeRepository", WithCancelled)
+    monkeypatch.setattr("app.api.routes_account.TradeFeeRepository", FakeFeeRepo)
+    monkeypatch.setattr("app.api.routes_account.get_settings", lambda: Settings(use_simulation=True))
+    payload = TestClient(app).get("/account/summary").json()
+    assert payload["closed_trades"] == 1
+    assert payload["cancelled_trades"] == 1
+    assert payload["win_rate"] == 1.0
+    assert payload["strategy_attribution"][0]["win_rate"] == 1.0
+
+
 def test_account_summary_api_returns_simulation_metrics(monkeypatch):
     monkeypatch.setattr("app.api.routes_account.TradeRepository", FakeTradeRepo)
     monkeypatch.setattr("app.api.routes_account.TradeFeeRepository", FakeFeeRepo)
@@ -101,7 +147,8 @@ def test_account_summary_api_returns_simulation_metrics(monkeypatch):
     assert response.status_code == 200
     payload = response.json()
     assert payload["mode"] == "simulation"
-    assert payload["equity_usdt"] > 0
+    assert payload["equity_usdt"] == payload["starting_balance_usdt"] + 41 - 3.25
+    assert payload["net_pnl_usdt"] == 37.75
     assert payload["total_fees_usdt"] == 3.25
     assert payload["fees_24h_usdt"] == 1.1
     assert payload["open_positions"] == 1
@@ -174,3 +221,62 @@ def test_account_summary_uses_matched_strategy_as_fallback_when_primary_is_missi
     assert response.status_code == 200
     payload = response.json()
     assert any(item["strategy_name"] == "onchainos_smart_money_gate" for item in payload["strategy_attribution"])
+
+
+def test_account_summary_reports_isolated_strategy_trial_readiness(monkeypatch):
+    monkeypatch.setattr("app.api.routes_account.TradeRepository", FakeTradeRepo)
+    monkeypatch.setattr("app.api.routes_account.TradeFeeRepository", FakeFeeRepo)
+    monkeypatch.setattr(
+        "app.api.routes_account.get_settings",
+        lambda: Settings(
+            use_simulation=True,
+            signal_strategy_card_allowlist=["derrrrrrq_generic"],
+            strategy_trial_target_win_rate=0.75,
+            strategy_trial_min_closed_trades=1,
+            strategy_trial_require_confidence_bound=False,
+        ),
+    )
+
+    client = TestClient(app)
+    response = client.get("/account/summary")
+
+    assert response.status_code == 200
+    trial = response.json()["strategy_trial"]
+    assert trial["strategy_names"] == ["derrrrrrq_generic"]
+    assert trial["closed_trades"] == 1
+    assert trial["wins"] == 1
+    assert trial["win_rate"] == 1.0
+    assert trial["per_strategy"][0]["strategy_name"] == "derrrrrrq_generic"
+    assert trial["per_strategy"][0]["ready_for_live_review"] is True
+    assert trial["ready_for_live_review"] is True
+
+def test_account_summary_requires_every_allowed_strategy_to_meet_trial_gate(monkeypatch):
+    monkeypatch.setattr("app.api.routes_account.TradeRepository", FakeTradeRepo)
+    monkeypatch.setattr("app.api.routes_account.TradeFeeRepository", FakeFeeRepo)
+    monkeypatch.setattr(
+        "app.api.routes_account.get_settings",
+        lambda: Settings(
+            use_simulation=True,
+            signal_strategy_card_allowlist=["derrrrrrq_generic", "missing_candidate"],
+            strategy_trial_target_win_rate=0.75,
+            strategy_trial_min_closed_trades=1,
+            strategy_trial_require_confidence_bound=False,
+        ),
+    )
+
+    client = TestClient(app)
+    response = client.get("/account/summary")
+
+    assert response.status_code == 200
+    trial = response.json()["strategy_trial"]
+    per_strategy = {item["strategy_name"]: item for item in trial["per_strategy"]}
+    assert per_strategy["derrrrrrq_generic"]["ready_for_live_review"] is True
+    assert per_strategy["missing_candidate"]["closed_trades"] == 0
+    assert per_strategy["missing_candidate"]["ready_for_live_review"] is False
+    assert trial["sample_target_met"] is False
+    assert trial["win_rate_target_met"] is False
+    assert trial["ready_for_live_review"] is False
+
+def test_strategy_trial_confidence_floor_accepts_70_wins_out_of_100():
+    assert _wilson_lower_bound(69, 100, 1.96) < 0.60
+    assert _wilson_lower_bound(70, 100, 1.96) >= 0.60

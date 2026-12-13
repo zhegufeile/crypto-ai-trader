@@ -17,7 +17,9 @@ def test_health_ready_when_scheduler_disabled():
         env="prod",
         use_simulation=False,
         scheduler_enabled=False,
-        signal_strategy_tier_mode="core-only",
+        database_url="postgresql://user:secret@db/trader",
+        signal_strategy_tier_mode="candidate-only",
+        signal_strategy_card_allowlist=["candidate_card"],
     )
 
     client = TestClient(app)
@@ -28,3 +30,8 @@ def test_health_ready_when_scheduler_disabled():
     assert payload["status"] == "ready"
     assert payload["scheduler_enabled"] is False
     assert payload["scheduler_running"] is False
+    assert payload["database_backend"] == "postgresql"
+    assert payload["signal_strategy_tier_mode"] == "candidate-only"
+    assert payload["signal_strategy_card_allowlist"] == ["candidate_card"]
+    assert "secret" not in response.text
+    assert "database_url" not in payload

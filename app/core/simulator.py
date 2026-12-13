@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from math import isfinite
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -57,6 +58,10 @@ class SimulatedTrade(BaseModel):
     def is_active(self) -> bool:
         return self.status in ACTIVE_TRADE_STATUSES
 
+    @property
+    def net_realized_pnl_usdt(self) -> float:
+        return round(self.realized_pnl_usdt - self.fees_paid_usdt, 6)
+
 
 class Simulator:
     def __init__(self, settings: Settings | None = None) -> None:
@@ -108,6 +113,10 @@ class Simulator:
             return trade
 
         price = snapshot.price
+        if not isfinite(price) or price <= 0 or snapshot.source == "live_trade_fallback":
+            if trade.status in {"pending_entry", "entry_in_progress"} and not self._pending_expired(trade):
+                self._wait_for_confirmation(trade)
+            return trade
         trade.updated_at = datetime.now(UTC)
         trade.last_price = price
         trade.max_price_seen = price if trade.max_price_seen is None else max(trade.max_price_seen, price)
@@ -117,17 +126,17 @@ class Simulator:
             return self._update_pending_trade(trade, snapshot)
 
         if self._has_security_exit(snapshot):
-            self._close_trade(trade, price, "security risk invalidated the trade")
+            self.record_close(trade, price, "security risk invalidated the trade")
             return trade
 
         if self._follow_through_failed(trade, snapshot):
-            self._close_trade(trade, price, "follow-through failed after entry")
+            self.record_close(trade, price, "follow-through failed after entry")
             return trade
 
-        self._check_take_profit_steps(trade, snapshot)
+        self.update_profit_lock(trade, snapshot, price=price)
 
         if self._stop_triggered(trade, price):
-            self._close_trade(trade, trade.current_stop_loss, self._stop_exit_reason(trade))
+            self.record_close(trade, price, self._stop_exit_reason(trade))
             return trade
 
         trade.unrealized_pnl_usdt = self._pnl_for_fraction(
@@ -141,35 +150,61 @@ class Simulator:
 
     def _update_pending_trade(self, trade: SimulatedTrade, snapshot: MarketSnapshot) -> SimulatedTrade:
         price = snapshot.price
-        age_minutes = max((datetime.now(UTC) - trade.opened_at).total_seconds() / 60, 0)
-        if age_minutes >= self.settings.pending_entry_timeout_minutes:
-            self._cancel_trade(trade, "entry confirmation timed out")
+        if self._pending_expired(trade):
             return trade
-        if self._stop_triggered(trade, price):
+        if self._stop_triggered(trade, price) or self._has_security_exit(snapshot):
             self._cancel_trade(trade, "setup failed before entry confirmation")
+            return trade
+        if self._price_reached(trade.direction, price, trade.tp1_price):
+            self._cancel_trade(trade, "first target reached before entry confirmation")
             return trade
 
         if self._entry_confirmation_passed(trade, snapshot):
+            # Keep the signal's absolute stop and targets. Never book a pre-fill move.
+            remaining_reward = abs(trade.take_profit - price)
+            risk = abs(price - trade.current_stop_loss)
+            if risk <= 0 or remaining_reward < self.settings.min_rr * risk:
+                self._cancel_trade(trade, "reward/risk below minimum at confirmation price")
+                return trade
+            trade.entry = price
+            trade.quantity = trade.remaining_quantity = round(trade.notional_usdt / price, 8)
+            trade.min_price_seen = trade.max_price_seen = price
             trade.status = "open"
             trade.entry_confirmed = True
             if self.settings.use_simulation:
                 self._charge_fee(trade, trade.notional_usdt)
-            trade.unrealized_pnl_usdt = self._pnl_for_fraction(
-                trade.direction,
-                trade.entry,
-                price,
-                trade.remaining_notional_usdt,
-            )
-            trade.pnl_usdt = trade.unrealized_pnl_usdt
+            trade.unrealized_pnl_usdt = trade.pnl_usdt = 0
             return trade
 
-        trade.unrealized_pnl_usdt = 0
-        trade.pnl_usdt = 0
-        if trade.status == "entry_in_progress":
-            trade.status = "pending_entry"
+        self._wait_for_confirmation(trade)
         return trade
 
+    def _pending_expired(self, trade: SimulatedTrade) -> bool:
+        age_minutes = (datetime.now(UTC) - trade.opened_at).total_seconds() / 60
+        if age_minutes >= self.settings.pending_entry_timeout_minutes:
+            self._cancel_trade(trade, "entry confirmation timed out")
+            return True
+        return False
+
+    @staticmethod
+    def _wait_for_confirmation(trade: SimulatedTrade) -> None:
+        trade.unrealized_pnl_usdt = 0
+        trade.pnl_usdt = 0
+        trade.status = "pending_entry"
+
     def _entry_confirmation_passed(self, trade: SimulatedTrade, snapshot: MarketSnapshot) -> bool:
+        if snapshot.source == "live_trade_fallback" or not isfinite(snapshot.price) or snapshot.price <= 0:
+            return False
+        if trade.structure == "breakout":
+            acceptance = snapshot.breakout_acceptance_score or 0.0
+            if not (0 < acceptance <= 1 and acceptance >= self.settings.min_breakout_acceptance_score):
+                return False
+            if not (snapshot.expansion_volume_ratio or 0.0) >= max(1.0, self.settings.min_relative_volume_ratio):
+                return False
+            if (snapshot.price_change_pct_24h < 0) != (trade.direction == "short"):
+                return False
+            if not snapshot.wyckoff_effort_result_healthy or self._has_security_exit(snapshot):
+                return False
         if trade.direction == "long":
             price_ok = snapshot.price >= trade.entry
         else:
@@ -188,8 +223,7 @@ class Simulator:
             return weak_follow and snapshot.price <= trade.entry * 0.998
         return weak_follow and snapshot.price >= trade.entry * 1.002
 
-    def _check_take_profit_steps(self, trade: SimulatedTrade, snapshot: MarketSnapshot) -> None:
-        price = snapshot.price
+    def update_profit_lock(self, trade: SimulatedTrade, snapshot: MarketSnapshot, *, price: float) -> None:
         if not trade.tp1_hit and self._price_reached(trade.direction, price, trade.tp1_price):
             trade.tp1_hit = True
             trade.break_even_armed = True
@@ -212,25 +246,15 @@ class Simulator:
                 self._target_trailing_stop(trade, snapshot),
             )
 
-    def _take_partial_profit(self, trade: SimulatedTrade, size_pct: float, exit_price: float) -> None:
-        if trade.remaining_size_pct <= 0:
-            return
-        fill_pct = min(size_pct, trade.remaining_size_pct)
-        closed_notional = trade.notional_usdt * fill_pct
-        self._charge_fee(trade, closed_notional)
-        trade.realized_pnl_usdt += self._pnl_for_fraction(
-            trade.direction,
-            trade.entry,
-            exit_price,
-            closed_notional,
-        )
-        trade.remaining_size_pct = round(max(0.0, trade.remaining_size_pct - fill_pct), 6)
-        trade.remaining_notional_usdt = round(trade.notional_usdt * trade.remaining_size_pct, 6)
-        trade.remaining_quantity = round(trade.quantity * trade.remaining_size_pct, 8)
-
-    def _close_trade(self, trade: SimulatedTrade, exit_price: float, reason: str) -> None:
+    def record_close(
+        self, trade: SimulatedTrade, exit_price: float, reason: str, *, closed_at: datetime | None = None
+    ) -> None:
+        """Apply fill accounting only; the live caller handles exchange execution."""
         if trade.remaining_notional_usdt > 0:
-            self._charge_fee(trade, trade.remaining_notional_usdt)
+            exit_notional = trade.remaining_notional_usdt
+            if self.settings.use_simulation and trade.entry > 0:
+                exit_notional *= exit_price / trade.entry
+            self._charge_fee(trade, exit_notional)
             trade.realized_pnl_usdt += self._pnl_for_fraction(
                 trade.direction,
                 trade.entry,
@@ -243,7 +267,7 @@ class Simulator:
         trade.unrealized_pnl_usdt = 0
         trade.pnl_usdt = trade.realized_pnl_usdt
         trade.status = "closed"
-        trade.closed_at = datetime.now(UTC)
+        trade.closed_at = closed_at if closed_at is not None else datetime.now(UTC)
         trade.exit_reason = reason
 
     def _cancel_trade(self, trade: SimulatedTrade, reason: str) -> None:
@@ -253,6 +277,8 @@ class Simulator:
         trade.unrealized_pnl_usdt = 0
         trade.pnl_usdt = 0
         trade.remaining_quantity = 0
+        trade.remaining_notional_usdt = 0
+        trade.remaining_size_pct = 0
 
     def _charge_fee(self, trade: SimulatedTrade, notional_usdt: float) -> None:
         if notional_usdt <= 0:
@@ -294,12 +320,6 @@ class Simulator:
             if trade.tp1_hit:
                 return "take profit lock retraced at tp1"
         return "stop loss or trailing stop hit"
-
-    @staticmethod
-    def _final_target_hit(trade: SimulatedTrade, price: float) -> bool:
-        if trade.direction == "long":
-            return price >= trade.take_profit
-        return price <= trade.take_profit
 
     def _target_trailing_stop(self, trade: SimulatedTrade, snapshot: MarketSnapshot) -> float:
         atr = snapshot.atr

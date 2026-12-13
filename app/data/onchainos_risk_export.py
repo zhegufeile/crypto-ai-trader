@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from app.data.onchainos_values import normalize_symbol, optional_float
+
 
 CRITICAL_RISK_LEVELS = {"CRITICAL", "5", "4"}
 
@@ -69,8 +71,8 @@ def normalize_security_scan(item: dict[str, Any], default_chain: str | None = No
     action = str(item.get("action") or "").lower()
     is_safe_buy = not (honeypot or risk_level.upper() == "CRITICAL" or action == "block")
     return {
-        "symbol": _normalize_symbol(symbol),
-        "token_symbol": _normalize_symbol(symbol),
+        "symbol": normalize_symbol(symbol),
+        "token_symbol": normalize_symbol(symbol),
         "token_address": str(item.get("tokenAddress") or token.get("tokenAddress") or "").strip().lower(),
         "chain": str(item.get("chain") or item.get("chainName") or default_chain or "").strip().lower(),
         "risk_level": risk_level,
@@ -91,22 +93,22 @@ def normalize_advanced_info(item: dict[str, Any], default_chain: str | None = No
     honeypot = any("honeypot" in tag.lower() for tag in normalized_tags)
     risk_level = str(item.get("riskControlLevel") or item.get("risk_level") or "unknown")
     return {
-        "symbol": _normalize_symbol(symbol),
-        "token_symbol": _normalize_symbol(symbol),
+        "symbol": normalize_symbol(symbol),
+        "token_symbol": normalize_symbol(symbol),
         "token_address": str(item.get("tokenAddress") or item.get("tokenContractAddress") or "").strip().lower(),
         "chain": str(item.get("chain") or item.get("chainName") or default_chain or "").strip().lower(),
         "risk_level": risk_level,
         "risk_tags": normalized_tags,
         "honeypot": honeypot,
-        "top10_holder_percent": _optional_float(item.get("top10HoldPercent") or item.get("top10_holder_percent")),
-        "dev_holding_percent": _optional_float(item.get("devHoldingPercent") or item.get("dev_holding_percent")),
-        "bundle_holding_percent": _optional_float(
+        "top10_holder_percent": optional_float(item.get("top10HoldPercent") or item.get("top10_holder_percent")),
+        "dev_holding_percent": optional_float(item.get("devHoldingPercent") or item.get("dev_holding_percent")),
+        "bundle_holding_percent": optional_float(
             item.get("bundleHoldingPercent") or item.get("bundle_holding_percent")
         ),
-        "suspicious_holding_percent": _optional_float(
+        "suspicious_holding_percent": optional_float(
             item.get("suspiciousHoldingPercent") or item.get("suspicious_holding_percent")
         ),
-        "liquidity_usd": _optional_float(item.get("liquidityUsd") or item.get("liquidity_usd")),
+        "liquidity_usd": optional_float(item.get("liquidityUsd") or item.get("liquidity_usd")),
     }
 
 
@@ -127,23 +129,6 @@ def _extract_items(payload: Any) -> list[dict[str, Any]]:
                 if isinstance(nested, list):
                     return [item for item in nested if isinstance(item, dict)]
     return [payload] if payload else []
-
-
-def _normalize_symbol(symbol: str) -> str:
-    cleaned = symbol.strip().upper().lstrip("$")
-    for quote in ("USDT", "USDC", "USD", "PERP"):
-        if cleaned.endswith(quote) and len(cleaned) > len(quote):
-            return cleaned[: -len(quote)]
-    return cleaned
-
-
-def _optional_float(value: Any) -> float | None:
-    if value in (None, "", "null"):
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def _risk_sort_key(item: dict[str, Any]) -> tuple[int, int, float]:

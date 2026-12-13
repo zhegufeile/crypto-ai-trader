@@ -1,4 +1,5 @@
 import logging
+import asyncio
 from datetime import UTC, datetime
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -9,14 +10,26 @@ from app.core.execution_engine import ExecutionEngine
 from app.core.simulator import SimulatedTrade
 from app.core.signal_engine import SignalEngine
 from app.data.market_collector import MarketCollector
-from app.data.schema import MarketSnapshot
+from app.data.schema import AnalysisResult, MarketSnapshot
 from app.storage.db import engine
 from app.storage.repositories import SignalRepository, TradeFeeRepository, TradeJournalRepository, TradeRepository
 
 logger = logging.getLogger(__name__)
+_scan_lock = asyncio.Lock()
 
 
 async def run_scan_once(
+    session: Session | None = None,
+    settings: Settings | None = None,
+    strategy_tier_mode: str | None = None,
+) -> dict:
+    if _scan_lock.locked():
+        return {"status": "busy", "reason": "another scan is already running"}
+    async with _scan_lock:
+        return await _run_scan_once(session, settings, strategy_tier_mode)
+
+
+async def _run_scan_once(
     session: Session | None = None,
     settings: Settings | None = None,
     strategy_tier_mode: str | None = None,
@@ -122,6 +135,7 @@ async def run_scan_once(
                 state_changes += 1
         active_trades = trade_repo.list_open_trades()
         recent_closed_trades = trade_repo.list_recent_closed_trades()
+        realized_pnl_today = trade_repo.realized_pnl_since(datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0))
         open_positions = len([trade for trade in active_trades if trade.is_active])
         recent_trade_actions = journal_repo.count_recent_actions(
             settings.trade_action_circuit_window_minutes,
@@ -162,6 +176,7 @@ async def run_scan_once(
             strategy_tier_mode=effective_tier_mode,
             active_trades=active_trades,
             recent_closed_trades=recent_closed_trades,
+            realized_pnl_today=realized_pnl_today,
         )
         trades = []
         for signal in signals:
@@ -202,13 +217,19 @@ async def run_scan_once(
                 continue
             signal_repo.save_signal(signal)
             candidate = next(item for item in candidates if item.snapshot.symbol == signal.symbol)
-            analysis = signal_engine.analyst.analyze(candidate)
+            analysis = AnalysisResult(
+                symbol=signal.symbol, structure=signal.structure, direction=signal.direction,
+                confidence=signal.confidence, rr=signal.rr, entry=signal.entry,
+                stop_loss=signal.stop_loss, take_profit=signal.take_profit,
+                reason=signal.reasons, management_plan=signal.management_plan,
+            )
             risk_decision = signal_engine.risk_manager.evaluate(
                 candidate,
                 analysis,
                 open_positions=open_positions + len(trades),
                 active_trades=current_active_trades,
                 recent_closed_trades=recent_closed_trades,
+                realized_pnl_today=realized_pnl_today,
             )
             claimed_trade = None
             try:
@@ -364,7 +385,7 @@ def build_scheduler(settings: Settings | None = None) -> AsyncIOScheduler:
 def _journal_events_for_trade_transition(before: SimulatedTrade, after: SimulatedTrade) -> list[tuple[str, str]]:
     events: list[tuple[str, str]] = []
     if before.status in {"pending_entry", "entry_in_progress"} and after.status == "open" and after.entry_confirmed:
-        events.append(("trade_confirmed", "pending entry confirmed and trade is now live"))
+        events.append(("trade_confirmed", "pending entry confirmed and position is now open"))
     if not before.tp1_hit and after.tp1_hit:
         events.append(("trade_tp1_hit", "first take-profit step was hit"))
     if not before.tp2_hit and after.tp2_hit:
@@ -393,6 +414,11 @@ def _log_trade_transition_events(
             details={
                 "status": after.status,
                 "entry_mode": after.entry_mode,
+                "entry": after.entry,
+                "previous_entry": before.entry,
+                "last_price": after.last_price,
+                "current_stop_loss": after.current_stop_loss,
+                "fees_paid_usdt": after.fees_paid_usdt,
                 "realized_pnl_usdt": after.realized_pnl_usdt,
                 "exit_reason": after.exit_reason,
             },

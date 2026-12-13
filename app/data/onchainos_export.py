@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from app.data.onchainos_values import normalize_symbol, optional_float, to_float
+
 
 WALLET_TYPE_MAP = {
     "1": "smart_money",
@@ -78,9 +80,9 @@ def normalize_onchainos_signal(item: dict[str, Any], default_chain: str | None =
 
     wallet_types = _normalize_wallet_types(item.get("walletType") or item.get("wallet_types") or item.get("wallet_type"))
     wallet_count = _to_int(item.get("triggerWalletCount") or item.get("wallet_count") or item.get("walletCount") or 0)
-    buy_amount_usd = _to_float(item.get("amountUsd") or item.get("buy_amount_usd") or item.get("buyAmountUsd") or 0)
-    sold_ratio_percent = _optional_float(item.get("soldRatioPercent") or item.get("sold_ratio_percent"))
-    top10_holder_percent = _optional_float(token.get("top10HolderPercent") or item.get("top10HolderPercent"))
+    buy_amount_usd = to_float(item.get("amountUsd") or item.get("buy_amount_usd") or item.get("buyAmountUsd") or 0)
+    sold_ratio_percent = optional_float(item.get("soldRatioPercent") or item.get("sold_ratio_percent"))
+    top10_holder_percent = optional_float(token.get("top10HolderPercent") or item.get("top10HolderPercent"))
     signal_score = _compute_signal_score(
         wallet_types=wallet_types,
         wallet_count=wallet_count,
@@ -91,8 +93,8 @@ def normalize_onchainos_signal(item: dict[str, Any], default_chain: str | None =
     chain = str(item.get("chainName") or item.get("chain") or default_chain or "").strip().lower()
 
     return {
-        "symbol": _normalize_symbol(symbol),
-        "token_symbol": _normalize_symbol(symbol),
+        "symbol": normalize_symbol(symbol),
+        "token_symbol": normalize_symbol(symbol),
         "token_name": str(token.get("name") or item.get("tokenName") or "").strip(),
         "token_address": str(token.get("tokenAddress") or item.get("tokenAddress") or "").strip().lower(),
         "chain": chain,
@@ -104,8 +106,8 @@ def normalize_onchainos_signal(item: dict[str, Any], default_chain: str | None =
         "sold_ratio_percent": sold_ratio_percent,
         "wallet_types": wallet_types,
         "trigger_wallet_address": str(item.get("triggerWalletAddress") or "").strip(),
-        "price": _optional_float(item.get("price")),
-        "market_cap_usd": _optional_float(token.get("marketCapUsd") or item.get("marketCapUsd")),
+        "price": optional_float(item.get("price")),
+        "market_cap_usd": optional_float(token.get("marketCapUsd") or item.get("marketCapUsd")),
         "holders": _to_int(token.get("holders") or item.get("holders") or 0),
         "top10_holder_percent": top10_holder_percent,
         "cursor": item.get("cursor"),
@@ -132,14 +134,6 @@ def _extract_items(payload: Any) -> list[Any]:
                 if isinstance(nested, list):
                     return nested
     return []
-
-
-def _normalize_symbol(symbol: str) -> str:
-    cleaned = symbol.strip().upper().lstrip("$")
-    for quote in ("USDT", "USDC", "USD", "PERP"):
-        if cleaned.endswith(quote) and len(cleaned) > len(quote):
-            return cleaned[: -len(quote)]
-    return cleaned
 
 
 def _normalize_wallet_types(value: Any) -> list[str]:
@@ -209,19 +203,3 @@ def _to_int(value: Any) -> int:
         return int(float(value or 0))
     except (TypeError, ValueError):
         return 0
-
-
-def _to_float(value: Any) -> float:
-    try:
-        return float(value or 0)
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def _optional_float(value: Any) -> float | None:
-    if value in (None, "", "null"):
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None

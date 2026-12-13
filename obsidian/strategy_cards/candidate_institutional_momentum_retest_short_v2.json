@@ -1,0 +1,23 @@
+{
+  "name": "candidate_institutional_momentum_retest_short_v2",
+  "description": "Institutional-style short continuation candidate: a liquid-universe bottom-quintile laggard must trail BTC, align across completed-candle horizons, have bearish market breadth and normal volatility, then confirm breakdown acceptance and a nearby retest.",
+  "market": "bearish",
+  "timeframe": "intraday",
+  "creator": "institutional_research_2026_07_29",
+  "confidence_bias": 0.07,
+  "preferred_symbols": [],
+  "avoided_symbols": [],
+  "preferred_market_states": ["downtrend_retest", "trend_or_acceleration"],
+  "entry_conditions": ["cross_sectional_momentum_laggard", "market_breadth_bearish", "risk_adjusted_downtrend_aligned", "volatility_regime_normal", "breakout", "volume_expansion", "breakout_retest_near_trigger", "confirmed_follow_through", "htf_downtrend_aligned", "relative_weakness_leader", "btc_backdrop_bearish", "funding_not_overheated", "confluence_gate_passed"],
+  "exit_conditions": ["stop_loss_hit", "take_profit_lock_retrace", "breakdown_acceptance_lost", "follow_through_breaks"],
+  "invalidation_conditions": ["failed_follow_through_after_breakout", "range_or_chop", "liquidity_deteriorates"],
+  "risk_notes": ["Cross-sectional rank is a filter, not a standalone short signal.", "Do not open a basket of highly correlated shorts; the same-direction exposure cap must remain strict.", "Require completed-candle multi-horizon downtrend confirmation and reject extreme intraday ATR.", "Start a fresh forward-simulation cohort; do not merge results from the prior candidate cards."],
+  "historical_win_rate": null,
+  "historical_rr": null,
+  "sample_size": 0,
+  "tags": ["candidate", "v2", "institutional-style", "short", "momentum", "cross-sectional", "market-breadth", "volatility-managed", "breakdown", "retest"],
+  "source_posts": 0,
+  "strategy_tier": "candidate",
+  "tier_score": 48.0,
+  "tier_rationale": ["combines risk-aware ranking with crypto time-series momentum evidence", "requires broad downside participation instead of shorting an isolated 24h loser", "keeps candidate status until project-specific walk-forward and forward-simulation evidence exists"]
+}

@@ -1,3 +1,5 @@
+from collections import Counter
+
 from app.ai.analyst import RuleBasedAnalyst
 from app.ai.scorer import SignalScorer
 from app.ai.validators import normalize_analysis
@@ -15,10 +17,13 @@ from app.strategy.pullback import PullbackStrategy
 from app.strategy.sentiment import SentimentStrategy
 
 
-PRIORITY_STRATEGY_NAMES = {"core_confluence_pullback_breakout"}
-PRIORITY_STRATEGY_SCORE_FLOOR = 100.0
-NON_PRIORITY_SCORE_PENALTY = 2.0
-RECOGNIZED_MARKET_STATES = {"trend_or_acceleration", "uptrend_pullback", "transition", "range_or_chop"}
+RECOGNIZED_MARKET_STATES = {
+    "trend_or_acceleration",
+    "uptrend_pullback",
+    "downtrend_retest",
+    "transition",
+    "range_or_chop",
+}
 AGGRESSIVE_STRATEGY_NAME = "core_aggressive_theme_breakout"
 
 
@@ -54,49 +59,15 @@ class SignalEngine:
         active_trades=None,
         recent_closed_trades=None,
     ) -> list[TradeSignal]:
-        best_signal_by_symbol: dict[str, TradeSignal] = {}
-        for candidate in candidates:
-            self._apply_strategy_scores(candidate)
-            self._apply_framework_scores(candidate)
-            strategy_matches = self._apply_kol_cards(candidate, strategy_tier_mode=strategy_tier_mode)
-            analysis = normalize_analysis(self.analyst.analyze(candidate))
-            risk = self.risk_manager.evaluate(
-                candidate,
-                analysis,
-                open_positions=open_positions + len(best_signal_by_symbol),
-                realized_pnl_today=realized_pnl_today,
-                active_trades=active_trades,
-                recent_closed_trades=recent_closed_trades,
-            )
-            if not risk.allowed or not analysis.entry or not analysis.stop_loss or not analysis.take_profit:
-                continue
-            score = self._priority_adjusted_score(
-                self.scorer.score(candidate, analysis),
-                strategy_matches,
-            )
-            quality_gate_reasons = self._quality_gate_reasons(candidate, analysis, strategy_matches, score)
-            if quality_gate_reasons:
-                candidate.reasons.extend(quality_gate_reasons)
-                continue
-            signal = TradeSignal(
-                symbol=analysis.symbol,
-                direction=analysis.direction,
-                confidence=analysis.confidence,
-                rr=analysis.rr,
-                score=score,
-                entry=analysis.entry,
-                stop_loss=analysis.stop_loss,
-                take_profit=analysis.take_profit,
-                structure=analysis.structure,
-                reasons=analysis.reason + risk.reasons,
-                management_plan=analysis.management_plan,
-                primary_strategy_name=strategy_matches[0].name if strategy_matches else None,
-                matched_strategy_names=[match.name for match in strategy_matches],
-            )
-            existing = best_signal_by_symbol.get(signal.symbol)
-            if existing is None or signal.score > existing.score:
-                best_signal_by_symbol[signal.symbol] = signal
-        return sorted(best_signal_by_symbol.values(), key=self._signal_sort_key, reverse=True)
+        ranked = self.diagnose_candidates(
+            candidates,
+            open_positions=open_positions,
+            realized_pnl_today=realized_pnl_today,
+            strategy_tier_mode=strategy_tier_mode,
+            active_trades=active_trades,
+            recent_closed_trades=recent_closed_trades,
+        )
+        return [item.signal for item in ranked if item.signal is not None]
 
     def diagnose_candidates(
         self,
@@ -104,88 +75,112 @@ class SignalEngine:
         open_positions: int = 0,
         realized_pnl_today: float = 0,
         strategy_tier_mode: str = "all",
+        active_trades=None,
+        recent_closed_trades=None,
     ) -> list[CandidateDiagnostic]:
-        diagnostics: list[CandidateDiagnostic] = []
-        accepted_count = 0
-        for candidate in candidates:
-            self._apply_strategy_scores(candidate)
-            self._apply_framework_scores(candidate)
-            strategy_matches = self._apply_kol_cards(candidate, strategy_tier_mode=strategy_tier_mode)
-            analysis = normalize_analysis(self.analyst.analyze(candidate))
-            risk = self.risk_manager.evaluate(
+        diagnostics = [
+            self._evaluate_candidate(
                 candidate,
-                analysis,
-                open_positions=open_positions + accepted_count,
+                open_positions=open_positions,
                 realized_pnl_today=realized_pnl_today,
+                strategy_tier_mode=strategy_tier_mode,
+                active_trades=active_trades,
+                recent_closed_trades=recent_closed_trades,
             )
-            signal = None
-            if risk.allowed and analysis.entry and analysis.stop_loss and analysis.take_profit:
-                score = self._priority_adjusted_score(
-                    self.scorer.score(candidate, analysis),
-                    strategy_matches,
-                )
-                quality_gate_reasons = self._quality_gate_reasons(candidate, analysis, strategy_matches, score)
-                if quality_gate_reasons:
-                    candidate.reasons.extend(quality_gate_reasons)
-                else:
-                    signal = TradeSignal(
-                        symbol=analysis.symbol,
-                        direction=analysis.direction,
-                        confidence=analysis.confidence,
-                        rr=analysis.rr,
-                        score=score,
-                        entry=analysis.entry,
-                        stop_loss=analysis.stop_loss,
-                        take_profit=analysis.take_profit,
-                        structure=analysis.structure,
-                        reasons=analysis.reason + risk.reasons,
-                        management_plan=analysis.management_plan,
-                        primary_strategy_name=strategy_matches[0].name if strategy_matches else None,
-                        matched_strategy_names=[match.name for match in strategy_matches],
-                    )
-                    accepted_count += 1
-            diagnostics.append(
-                CandidateDiagnostic(
-                    symbol=candidate.snapshot.symbol,
-                    snapshot=candidate.snapshot,
-                    hard_score=candidate.hard_score,
-                    tags=list(dict.fromkeys(candidate.tags)),
-                    reasons=candidate.reasons,
-                    analysis=analysis,
-                    risk=risk,
-                    tradeable=signal is not None,
-                    signal=signal,
-                    strategy_tier_mode=strategy_tier_mode,
-                    strategy_matches=strategy_matches,
-                )
-            )
-        return sorted(
-            diagnostics,
-            key=lambda item: (
-                1 if item.tradeable else 0,
-                item.signal.score if item.signal else item.hard_score,
-                item.hard_score,
-            ),
-            reverse=True,
-        )
+            for candidate in candidates
+        ]
+        diagnostics.sort(key=lambda item: (
+            not item.tradeable,
+            -(item.signal.score if item.signal else item.hard_score),
+            -item.hard_score,
+            item.symbol,
+        ))
+        # Reserve slots only after scoring. Execution still rechecks current exposure.
+        available = max(0, self.settings.max_open_positions - open_positions)
+        selected: set[str] = set()
+        active = [trade for trade in active_trades or [] if trade.is_active]
+        directions = Counter(trade.direction for trade in active)
+        structures = Counter(trade.structure for trade in active)
+        for item in diagnostics:
+            if item.signal is None:
+                continue
+            direction = item.signal.direction.value
+            structure = item.signal.structure.value
+            if item.symbol in selected:
+                item.reasons.append("higher-ranked signal selected for this symbol")
+            elif len(selected) >= available:
+                item.reasons.append("remaining positions reserved for higher-ranked signals")
+            elif directions[direction] >= self.settings.max_same_direction_positions:
+                item.reasons.append("same-direction slots reserved for higher-ranked signals")
+            elif structures[structure] >= self.settings.max_same_structure_positions:
+                item.reasons.append("same-structure slots reserved for higher-ranked signals")
+            else:
+                selected.add(item.symbol)
+                directions[direction] += 1
+                structures[structure] += 1
+                continue
+            item.tradeable = False
+            item.signal = None
+        return sorted(diagnostics, key=lambda item: not item.tradeable)
 
-    @staticmethod
-    def _has_priority_strategy(strategy_matches: list[StrategyMatchDiagnostic]) -> bool:
-        return bool(strategy_matches and strategy_matches[0].name in PRIORITY_STRATEGY_NAMES)
-
-    def _priority_adjusted_score(
+    def _evaluate_candidate(
         self,
-        score: float,
-        strategy_matches: list[StrategyMatchDiagnostic],
-    ) -> float:
-        if self._has_priority_strategy(strategy_matches):
-            return max(score, PRIORITY_STRATEGY_SCORE_FLOOR)
-        return round(max(score - NON_PRIORITY_SCORE_PENALTY, 0), 2)
-
-    @staticmethod
-    def _signal_sort_key(signal: TradeSignal) -> tuple[int, float]:
-        priority = int(signal.primary_strategy_name in PRIORITY_STRATEGY_NAMES)
-        return priority, signal.score
+        candidate: Candidate,
+        *,
+        open_positions: int,
+        realized_pnl_today: float,
+        strategy_tier_mode: str,
+        active_trades=None,
+        recent_closed_trades=None,
+    ) -> CandidateDiagnostic:
+        candidate = candidate.model_copy(deep=True)
+        self._apply_strategy_scores(candidate)
+        self._apply_framework_scores(candidate)
+        strategy_matches = self._apply_kol_cards(candidate, strategy_tier_mode=strategy_tier_mode)
+        analysis = normalize_analysis(self.analyst.analyze(candidate))
+        risk = self.risk_manager.evaluate(
+            candidate,
+            analysis,
+            open_positions=open_positions,
+            realized_pnl_today=realized_pnl_today,
+            active_trades=active_trades,
+            recent_closed_trades=recent_closed_trades,
+        )
+        signal = None
+        if risk.allowed and analysis.entry and analysis.stop_loss and analysis.take_profit:
+            score = self.scorer.score(candidate, analysis)
+            quality_gate_reasons = self._quality_gate_reasons(candidate, analysis, strategy_matches, score)
+            if quality_gate_reasons:
+                candidate.reasons.extend(quality_gate_reasons)
+            else:
+                signal = TradeSignal(
+                    symbol=analysis.symbol,
+                    direction=analysis.direction,
+                    confidence=analysis.confidence,
+                    rr=analysis.rr,
+                    score=score,
+                    entry=analysis.entry,
+                    stop_loss=analysis.stop_loss,
+                    take_profit=analysis.take_profit,
+                    structure=analysis.structure,
+                    reasons=analysis.reason + risk.reasons,
+                    management_plan=analysis.management_plan,
+                    primary_strategy_name=strategy_matches[0].name if strategy_matches else None,
+                    matched_strategy_names=[match.name for match in strategy_matches],
+                )
+        return CandidateDiagnostic(
+            symbol=candidate.snapshot.symbol,
+            snapshot=candidate.snapshot,
+            hard_score=candidate.hard_score,
+            tags=list(dict.fromkeys(candidate.tags)),
+            reasons=candidate.reasons,
+            analysis=analysis,
+            risk=risk,
+            tradeable=signal is not None,
+            signal=signal,
+            strategy_tier_mode=strategy_tier_mode,
+            strategy_matches=strategy_matches,
+        )
 
     def _quality_gate_reasons(
         self,
@@ -226,18 +221,27 @@ class SignalEngine:
                     reasons.append("aggressive breakout needs stronger follow-through")
                 if (snapshot.breakout_acceptance_score or 0.0) < self.settings.aggressive_breakout_min_acceptance_score:
                     reasons.append("aggressive breakout needs stronger acceptance")
-                if (snapshot.relative_volume_ratio or 0.0) < self.settings.aggressive_breakout_min_relative_volume_ratio:
+                if (snapshot.expansion_volume_ratio or 0.0) < self.settings.aggressive_breakout_min_relative_volume_ratio:
                     reasons.append("aggressive breakout needs stronger relative volume")
 
         return reasons
 
     def _apply_strategy_scores(self, candidate: Candidate) -> None:
+        points = 0.0
         for strategy in self.strategies:
             score, reasons = strategy.score(candidate)
             if score:
-                candidate.hard_score = min(candidate.hard_score + score, 100)
+                points += score
                 candidate.tags.append(strategy.name)
                 candidate.reasons.extend(reasons)
+        candidate.hard_score = self._add_evidence(candidate.hard_score, points)
+
+    @staticmethod
+    def _add_evidence(base: float, points: float) -> float:
+        # Positive evidence fills a fraction of the remaining headroom; penalties stay absolute.
+        if points <= 0:
+            return max(0.0, base + points)
+        return round(base + (100 - base) * points / (100 + points), 3)
 
     def _apply_framework_scores(self, candidate: Candidate) -> None:
         snapshot = candidate.snapshot
@@ -251,6 +255,10 @@ class SignalEngine:
             bonus += 8
             candidate.tags.append("regime:pullback")
             candidate.reasons.append("market regime favors cleaner pullback entries")
+        elif snapshot.market_regime == "downtrend_retest":
+            bonus += 8
+            candidate.tags.append("regime:retest")
+            candidate.reasons.append("market regime favors cleaner bearish retest entries")
         elif snapshot.market_regime == "transition":
             bonus -= 6
             candidate.reasons.append("market regime is transitional and less clean")
@@ -259,13 +267,17 @@ class SignalEngine:
             candidate.tags.append("range_or_chop")
             candidate.reasons.append("market regime looks like late chop")
 
-        if snapshot.relative_strength_score >= self.settings.min_relative_strength_score:
+        direction = RuleBasedAnalyst._infer_direction(snapshot, RuleBasedAnalyst._infer_structure(candidate))
+        is_short = direction.value == "short"
+        leadership = snapshot.relative_weakness_score if is_short else snapshot.relative_strength_score
+        leadership_threshold = self.settings.min_relative_weakness_score if is_short else self.settings.min_relative_strength_score
+        if leadership >= leadership_threshold:
             bonus += 10
-            candidate.tags.append("relative_strength_leader")
-            candidate.reasons.append("relative strength is above baseline")
-        elif snapshot.relative_strength_score <= 0.35:
+            candidate.tags.append("relative_weakness_leader" if is_short else "relative_strength_leader")
+            candidate.reasons.append("directional leadership is above baseline")
+        elif leadership <= 0.35:
             bonus -= 8
-            candidate.reasons.append("relative strength is weak")
+            candidate.reasons.append("directional leadership is weak")
 
         if snapshot.follow_through_score >= self.settings.min_follow_through_score:
             bonus += 8
@@ -289,7 +301,7 @@ class SignalEngine:
             bonus -= 12
             candidate.reasons.append("setup looks late in the reversal sequence")
 
-        candidate.hard_score = min(max(candidate.hard_score + bonus, 0), 100)
+        candidate.hard_score = self._add_evidence(candidate.hard_score, bonus)
 
     def _apply_kol_cards(
         self,
@@ -300,10 +312,18 @@ class SignalEngine:
         if not cards:
             return []
 
-        matched_cards: list[tuple[str, str, float]] = []
-        strategy_matches: list[StrategyMatchDiagnostic] = []
-        bonus = 0.0
+        matches: list[tuple[StrategyCard, StrategyMatchDiagnostic]] = []
+        card_allowlist = set(self.settings.signal_strategy_card_allowlist)
         for card in cards:
+            if card_allowlist and card.name not in card_allowlist:
+                continue
+            if "simulation-only" in card.tags and (
+                not self.settings.use_simulation
+                or self.settings.live_trading_enabled
+                or self.settings.live_force_immediate_entry_for_testing
+                or card.name not in card_allowlist
+            ):
+                continue
             if not card.matches(candidate.snapshot):
                 continue
             card_tier = getattr(card, "strategy_tier", "watchlist")
@@ -311,7 +331,9 @@ class SignalEngine:
                 continue
             if not self._card_market_state_matches(card, candidate.snapshot):
                 continue
-            if self._card_is_invalidated(card, candidate.snapshot):
+            invalidation = self._card_invalidation(card, candidate.snapshot)
+            if invalidation:
+                candidate.reasons.append(f"{card.name} invalidated: {invalidation}")
                 continue
             tier_multiplier = self._strategy_tier_multiplier(card_tier)
             card_bonus = max(card.confidence_bias * 20, 0)
@@ -342,32 +364,38 @@ class SignalEngine:
             tier_score_bonus = min(max(getattr(card, "tier_score", 0.0), 0.0) * self.settings.tier_score_bonus_scale, 10.0)
             weighted_bonus = max(card_bonus, 0) * tier_multiplier + min(card_bonus, 0)
             weighted_bonus += tier_score_bonus
-            bonus += weighted_bonus
-            matched_cards.append((card.name, card_tier, weighted_bonus))
-            strategy_matches.append(
+            matches.append((
+                card,
                 StrategyMatchDiagnostic(
                     name=card.name,
                     tier=card_tier,
                     tier_score=getattr(card, "tier_score", 0.0),
-                    applied_bonus=round(weighted_bonus, 3),
+                    applied_bonus=weighted_bonus,
                     weight_multiplier=tier_multiplier,
                     symbol_match=symbol_match,
                     notes=contribution_notes[:4],
                 )
-            )
+            ))
             if card_tier == "core":
                 candidate.reasons.append(f"{card.name} is in the core strategy pool")
             elif card_tier == "watchlist":
                 candidate.reasons.append(f"{card.name} is still watchlist-grade and only adds light confirmation")
             candidate.reasons.extend(card.risk_notes[:2])
 
-        if matched_cards:
-            matched_cards.sort(key=lambda item: item[2], reverse=True)
-            strategy_matches.sort(key=lambda item: item.applied_bonus, reverse=True)
-            candidate.tags.extend([f"kol:{name}" for name, _, _ in matched_cards[:3]])
-            candidate.tags.extend([f"strategy-tier:{tier}" for _, tier, _ in matched_cards[:2]])
-            candidate.hard_score = min(candidate.hard_score + bonus, 100)
-        return strategy_matches
+        if not matches:
+            return []
+        matches.sort(key=lambda pair: pair[1].applied_bonus, reverse=True)
+        primary, best = matches[0]
+        candidate.tags.extend(f"kol:{card.name}" for card, _ in matches[:3])
+        candidate.tags.extend(f"strategy-tier:{card.strategy_tier}" for card, _ in matches[:2])
+        if "confirmed_channel_break" in primary.entry_conditions:
+            candidate.tags.append("confirmed_channel_break")
+        previous = candidate.hard_score
+        candidate.hard_score = self._add_evidence(previous, best.applied_bonus)
+        best.applied_bonus = round(candidate.hard_score - previous, 3)
+        for _, match in matches[1:]:
+            match.applied_bonus = 0.0
+        return [match for _, match in matches]
 
     def _strategy_tier_multiplier(self, tier: str) -> float:
         if tier == "core":
@@ -380,6 +408,8 @@ class SignalEngine:
     def _is_tier_enabled(tier: str, strategy_tier_mode: str) -> bool:
         if strategy_tier_mode == "core-only":
             return tier == "core"
+        if strategy_tier_mode == "candidate-only":
+            return tier == "candidate"
         if strategy_tier_mode == "core+candidate":
             return tier in {"core", "candidate"}
         return True
@@ -402,15 +432,22 @@ class SignalEngine:
         satisfied_count = 0
 
         for condition in card.entry_conditions:
-            if condition == "breakout":
-                if (snapshot.breakout_acceptance_score or 0.0) < self.settings.min_breakout_acceptance_score:
+            if condition == "confirmed_channel_break":
+                if not snapshot.breakout_volume_ratio or not snapshot.breakout_acceptance_score:
+                    candidate.reasons.append(f"{card.name} needs a confirmed channel break with volume")
+                    return None, satisfied_count
+                contribution_notes.append("outside close and channel hold confirmed")
+            elif condition == "breakout":
+                acceptance = snapshot.breakout_acceptance_score or 0.0
+                if not (0 < acceptance <= 1 and acceptance >= self.settings.min_breakout_acceptance_score):
                     candidate.reasons.append(f"{card.name} expects cleaner breakout acceptance")
                     return None, satisfied_count
                 card_bonus += 5
                 satisfied_count += 1
                 contribution_notes.append("breakout acceptance satisfied")
             elif condition == "volume_expansion":
-                if (snapshot.relative_volume_ratio or 0.0) < self.settings.min_relative_volume_ratio:
+                volume = snapshot.expansion_volume_ratio if "breakout" in card.entry_conditions else snapshot.relative_volume_ratio
+                if not (volume or 0.0) >= max(1.0, self.settings.min_relative_volume_ratio):
                     candidate.reasons.append(f"{card.name} expects stronger relative volume")
                     return None, satisfied_count
                 card_bonus += 4
@@ -442,6 +479,68 @@ class SignalEngine:
                 card_bonus += 6
                 satisfied_count += 1
                 contribution_notes.append("relative strength leadership confirmed")
+            elif condition == "relative_weakness_leader":
+                if snapshot.relative_weakness_score < self.settings.min_relative_weakness_score:
+                    candidate.reasons.append(f"{card.name} expects clearer relative weakness leadership")
+                    return None, satisfied_count
+                card_bonus += 6
+                satisfied_count += 1
+                contribution_notes.append("relative weakness leadership confirmed")
+            elif condition == "cross_sectional_momentum_leader":
+                if (
+                    snapshot.cross_sectional_momentum_percentile < self.settings.min_cross_sectional_leader_percentile
+                    or snapshot.btc_relative_return_pct < self.settings.min_btc_relative_momentum_pct
+                ):
+                    candidate.reasons.append(f"{card.name} requires a top-quintile liquid-universe leader that beats BTC")
+                    return None, satisfied_count
+                card_bonus += 5
+                satisfied_count += 1
+                contribution_notes.append("cross-sectional leadership and BTC-relative momentum confirmed")
+            elif condition == "cross_sectional_momentum_laggard":
+                if (
+                    snapshot.cross_sectional_momentum_percentile > self.settings.max_cross_sectional_laggard_percentile
+                    or snapshot.btc_relative_return_pct > -self.settings.min_btc_relative_momentum_pct
+                ):
+                    candidate.reasons.append(f"{card.name} requires a bottom-quintile liquid-universe laggard that trails BTC")
+                    return None, satisfied_count
+                card_bonus += 5
+                satisfied_count += 1
+                contribution_notes.append("cross-sectional weakness and BTC-relative underperformance confirmed")
+            elif condition == "market_breadth_supportive":
+                if snapshot.market_breadth_score < self.settings.min_long_market_breadth:
+                    candidate.reasons.append(f"{card.name} requires positive breadth across the liquid universe")
+                    return None, satisfied_count
+                card_bonus += 4
+                satisfied_count += 1
+                contribution_notes.append("liquid-universe breadth supports the long setup")
+            elif condition == "market_breadth_bearish":
+                if snapshot.market_breadth_score > self.settings.max_short_market_breadth:
+                    candidate.reasons.append(f"{card.name} requires negative breadth across the liquid universe")
+                    return None, satisfied_count
+                card_bonus += 4
+                satisfied_count += 1
+                contribution_notes.append("liquid-universe breadth supports the short setup")
+            elif condition == "risk_adjusted_trend_aligned":
+                if snapshot.risk_adjusted_trend_score < self.settings.min_risk_adjusted_trend_score:
+                    candidate.reasons.append(f"{card.name} requires positive risk-adjusted trend across 6h, 24h, and 3d")
+                    return None, satisfied_count
+                card_bonus += 5
+                satisfied_count += 1
+                contribution_notes.append("multi-horizon risk-adjusted uptrend confirmed")
+            elif condition == "risk_adjusted_downtrend_aligned":
+                if snapshot.risk_adjusted_trend_score > -self.settings.min_risk_adjusted_trend_score:
+                    candidate.reasons.append(f"{card.name} requires negative risk-adjusted trend across 6h, 24h, and 3d")
+                    return None, satisfied_count
+                card_bonus += 5
+                satisfied_count += 1
+                contribution_notes.append("multi-horizon risk-adjusted downtrend confirmed")
+            elif condition == "volatility_regime_normal":
+                if snapshot.atr_pct is None or snapshot.atr_pct > self.settings.max_intraday_atr_pct:
+                    candidate.reasons.append(f"{card.name} rejects missing or extreme intraday volatility")
+                    return None, satisfied_count
+                card_bonus += 3
+                satisfied_count += 1
+                contribution_notes.append("intraday volatility remains inside the strategy risk regime")
             elif condition in {"sector_or_narrative_leadership_confirmed", "sector_strength_confirmed"}:
                 if snapshot.sector_strength_score < self.settings.min_relative_strength_score:
                     candidate.reasons.append(f"{card.name} expects stronger sector leadership")
@@ -456,6 +555,71 @@ class SignalEngine:
                 card_bonus += 4
                 satisfied_count += 1
                 contribution_notes.append("BTC backdrop is supportive")
+            elif condition == "btc_backdrop_bearish":
+                if snapshot.btc_trend not in {"down", "flat"}:
+                    candidate.reasons.append(f"{card.name} requires a bearish or neutral BTC backdrop")
+                    return None, satisfied_count
+                card_bonus += 4
+                satisfied_count += 1
+                contribution_notes.append("BTC backdrop supports the short setup")
+            elif condition == "htf_trend_aligned":
+                min_bias = max(self.settings.min_htf_trend_bias, 0.25)
+                if snapshot.htf_trend_bias is None or snapshot.htf_trend_bias < min_bias:
+                    candidate.reasons.append(f"{card.name} requires a confirmed higher-timeframe uptrend")
+                    return None, satisfied_count
+                card_bonus += 6
+                satisfied_count += 1
+                contribution_notes.append("higher-timeframe uptrend confirmed")
+            elif condition == "htf_downtrend_aligned":
+                min_bias = max(self.settings.min_htf_trend_bias, 0.25)
+                if snapshot.htf_trend_bias is None or snapshot.htf_trend_bias > -min_bias:
+                    candidate.reasons.append(f"{card.name} requires a confirmed higher-timeframe downtrend")
+                    return None, satisfied_count
+                card_bonus += 6
+                satisfied_count += 1
+                contribution_notes.append("higher-timeframe downtrend confirmed")
+            elif condition == "breakout_retest_near_trigger":
+                distance = snapshot.distance_from_breakout_level_atr
+                max_distance = min(self.settings.max_distance_from_breakout_level_atr, 0.8)
+                if distance is None or distance > max_distance:
+                    candidate.reasons.append(f"{card.name} requires entry near the breakout retest")
+                    return None, satisfied_count
+                card_bonus += 5
+                satisfied_count += 1
+                contribution_notes.append("entry remains near the breakout trigger")
+            elif condition == "near_value_zone":
+                distance = snapshot.distance_from_vwap_atr
+                max_distance = min(self.settings.max_distance_from_vwap_atr, 0.75)
+                if distance is None or distance > max_distance:
+                    candidate.reasons.append(f"{card.name} rejects entries extended away from VWAP")
+                    return None, satisfied_count
+                card_bonus += 4
+                satisfied_count += 1
+                contribution_notes.append("entry remains close to VWAP")
+            elif condition == "confirmed_follow_through":
+                min_follow_through = max(self.settings.min_follow_through_score, 0.6)
+                if snapshot.follow_through_score < min_follow_through:
+                    candidate.reasons.append(f"{card.name} requires stronger post-trigger follow-through")
+                    return None, satisfied_count
+                card_bonus += 5
+                satisfied_count += 1
+                contribution_notes.append("post-trigger follow-through confirmed")
+            elif condition == "wyckoff_effort_result_healthy":
+                if not snapshot.wyckoff_effort_result_healthy:
+                    candidate.reasons.append(f"{card.name} rejects high-volume moves without directional progress")
+                    return None, satisfied_count
+                card_bonus += 1 + min(snapshot.wyckoff_confirmation_score, 1.0) * 5
+                satisfied_count += 1
+                contribution_notes.append(
+                    f"effort/result is healthy; Wyckoff confirmation {snapshot.wyckoff_confirmation_score:.2f}"
+                )
+            elif condition == "funding_not_overheated":
+                if snapshot.funding_rate is not None and abs(snapshot.funding_rate) > 0.003:
+                    candidate.reasons.append(f"{card.name} rejects overheated funding")
+                    return None, satisfied_count
+                card_bonus += 3
+                satisfied_count += 1
+                contribution_notes.append("funding is not overheated")
             elif condition in {"smart_money_signal_cluster", "smart_money_accumulation_signal"}:
                 if not self._has_smart_money_confirmation(snapshot):
                     candidate.reasons.append(f"{card.name} expects stronger smart-money confirmation")
@@ -466,25 +630,25 @@ class SignalEngine:
 
         return card_bonus, satisfied_count
 
-    def _card_is_invalidated(self, card: StrategyCard, snapshot: MarketSnapshot) -> bool:
+    def _card_invalidation(self, card: StrategyCard, snapshot: MarketSnapshot) -> str | None:
         for condition in card.invalidation_conditions:
             if condition in {
                 "failed_follow_through_after_retest",
                 "failed_follow_through_after_breakout",
                 "follow_through_absent_after_entry",
             } and snapshot.follow_through_score < self.settings.min_follow_through_score:
-                return True
+                return condition
             if condition == "failed_retest" and snapshot.retest_quality_score < self.settings.min_retest_quality_score:
-                return True
+                return condition
             if condition == "range_or_chop" and snapshot.market_regime == "range_or_chop":
-                return True
+                return condition
             if condition == "liquidity_deteriorates" and snapshot.quote_volume_24h < self.settings.min_volume_usdt:
-                return True
+                return condition
             if condition == "single_source_only" and not self._has_smart_money_confirmation(snapshot):
-                return True
+                return condition
             if condition == "second_or_third_retest" and snapshot.reversal_stage not in {"first_reversal", "trend"}:
-                return True
-        return False
+                return condition
+        return None
 
     def _has_smart_money_confirmation(self, snapshot: MarketSnapshot) -> bool:
         return (

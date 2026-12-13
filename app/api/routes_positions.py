@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session
 
 from app.config import get_settings
@@ -58,10 +58,12 @@ def reset_simulation_runtime(
     clear_signals: bool = True,
     clear_positions: bool = True,
     clear_journal: bool = True,
-    clear_kol_posts: bool = True,
-    clear_strategy_metrics: bool = True,
+    clear_kol_posts: bool = False,
+    clear_strategy_metrics: bool = False,
     session: Session = Depends(get_session),
 ) -> dict:
+    if not get_settings().use_simulation:
+        raise HTTPException(status_code=409, detail="reset is disabled in live mode")
     result = {
         "signals_deleted": 0,
         "positions_deleted": 0,

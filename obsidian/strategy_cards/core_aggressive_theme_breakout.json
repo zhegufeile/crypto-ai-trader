@@ -1,55 +1,60 @@
 {
-  "name": "core_aggressive_theme_breakout",
-  "description": "Aggressive core card for strong relative-strength coins during narrative acceleration. It favors clean momentum, sector/theme leadership, and fast follow-through, while still requiring liquidity and basic risk gates from the system.",
-  "market": "any",
-  "timeframe": "intraday",
-  "creator": "manual_consolidation",
-  "confidence_bias": 0.18,
-  "preferred_symbols": [],
-  "avoided_symbols": [],
-  "preferred_market_states": [
-    "trend_or_acceleration"
-  ],
-  "entry_conditions": [
-    "breakout",
-    "volume_expansion",
-    "relative_strength_leader",
-    "narrative_velocity"
-  ],
-  "exit_conditions": [
-    "stop_loss_hit",
-    "take_profit_lock_retrace",
-    "failed_follow_through",
-    "narrative_fades"
-  ],
-  "invalidation_conditions": [
-    "btc_turns_against_setup",
-    "funding_overheats",
-    "liquidity_deteriorates",
-    "security_flags_triggered"
-  ],
-  "risk_notes": [
-    "Use for coins already showing leadership, not random low-liquidity pumps.",
-    "Allow entries when momentum is clean; avoid adding extra gates that prevent all trades.",
-    "If follow-through disappears before TP1, exit instead of averaging down."
-  ],
-  "historical_win_rate": null,
-  "historical_rr": null,
-  "sample_size": 0,
-  "tags": [
-    "core",
-    "aggressive",
-    "theme",
-    "breakout",
-    "momentum",
-    "relative-strength"
-  ],
-  "source_posts": 0,
-  "strategy_tier": "core",
-  "tier_score": 74.0,
-  "tier_rationale": [
-    "keeps the highest-conviction momentum components from prior KOL and social cards",
-    "uses relative strength and trend regime as the main quality filters",
-    "still leaves enough room for trades during genuine theme acceleration"
-  ]
+    "name":  "core_aggressive_theme_breakout",
+    "description":  "Legacy aggressive breakout card retained for observation only. Live simulation evidence showed weak win rate and negative average R, so it must not open trades in core or candidate modes until a stricter replacement proves itself.",
+    "market":  "any",
+    "timeframe":  "intraday",
+    "creator":  "manual_consolidation",
+    "confidence_bias":  0.04,
+    "preferred_symbols":  [
+
+                          ],
+    "avoided_symbols":  [
+
+                        ],
+    "preferred_market_states":  [
+                                    "trend_or_acceleration"
+                                ],
+    "entry_conditions":  [
+                             "breakout",
+                             "volume_expansion",
+                             "relative_strength_leader",
+                             "narrative_velocity"
+                         ],
+    "exit_conditions":  [
+                            "stop_loss_hit",
+                            "take_profit_lock_retrace",
+                            "failed_follow_through",
+                            "narrative_fades"
+                        ],
+    "invalidation_conditions":  [
+                                    "btc_turns_against_setup",
+                                    "funding_overheats",
+                                    "liquidity_deteriorates",
+                                    "security_flags_triggered"
+                                ],
+    "risk_notes":  [
+                       "Use for coins already showing leadership, not random low-liquidity pumps.",
+                       "Allow entries when momentum is clean; avoid adding extra gates that prevent all trades.",
+                       "If follow-through disappears before TP1, exit instead of averaging down."
+                   ],
+    "historical_win_rate":  null,
+    "historical_rr":  null,
+    "sample_size":  0,
+    "tags":  [
+                 "watchlist",
+                 "legacy",
+                 "aggressive",
+                 "theme",
+                 "breakout",
+                 "momentum",
+                 "relative-strength"
+             ],
+    "source_posts":  0,
+    "strategy_tier":  "watchlist",
+    "tier_score":  18.0,
+    "tier_rationale":  [
+                           "demoted after 94 simulation samples produced a 40.43 percent win rate",
+                           "average result was negative at approximately minus 0.022R per trade",
+                           "kept only as a baseline while the closed-candle breakout-retest replacement is validated"
+                       ]
 }

@@ -17,10 +17,11 @@ def health(request: Request) -> dict:
         "simulation": settings.use_simulation,
         "market_data_source": settings.market_data_source,
         "signal_strategy_tier_mode": settings.signal_strategy_tier_mode,
+        "signal_strategy_card_allowlist": settings.signal_strategy_card_allowlist,
         "scheduler_enabled": settings.scheduler_enabled,
         "scheduler_running": bool(getattr(scheduler, "running", False)),
         "scan_interval_seconds": settings.scan_interval_seconds,
-        "database_url_resolved": settings.database_url,
+        "database_backend": settings.database_url.split(":", 1)[0],
     }
 
 
@@ -50,8 +51,9 @@ def readiness(request: Request) -> dict:
         "status": "ready" if ready else "degraded",
         "scheduler_enabled": settings.scheduler_enabled,
         "scheduler_running": scheduler_running,
-        "database_url": settings.database_url,
+        "database_backend": settings.database_url.split(":", 1)[0],
         "signal_strategy_tier_mode": settings.signal_strategy_tier_mode,
+        "signal_strategy_card_allowlist": settings.signal_strategy_card_allowlist,
         "onchain_signal_snapshot_configured": bool(settings.onchain_signal_snapshot_file),
         "onchain_signal_snapshot_exists": signal_snapshot_exists,
         "onchain_risk_snapshot_configured": bool(settings.onchain_risk_snapshot_file),

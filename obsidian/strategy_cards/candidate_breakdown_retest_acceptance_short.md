@@ -1,0 +1,22 @@
+# candidate_breakdown_retest_acceptance_short
+
+- description: Short continuation candidate for confirmed higher-timeframe downtrends. It requires relative weakness, completed-candle breakdown acceptance, volume participation, and a nearby retest before entry.
+- market: bearish
+- timeframe: intraday
+- creator: github_research_2026_07_28
+- confidence_bias: 0.06
+- preferred_symbols: none
+- avoided_symbols: none
+- preferred_market_states: downtrend_retest, trend_or_acceleration
+- entry_conditions: breakout, volume_expansion, breakout_retest_near_trigger, confirmed_follow_through, htf_downtrend_aligned, relative_weakness_leader, btc_backdrop_bearish, funding_not_overheated, confluence_gate_passed
+- exit_conditions: stop_loss_hit, take_profit_lock_retrace, breakdown_acceptance_lost, follow_through_breaks
+- invalidation_conditions: failed_follow_through_after_breakout, range_or_chop, liquidity_deteriorates
+- risk_notes: Evaluate volume acceptance and trend alignment on completed candles only, Do not short a weak asset when BTC and the higher-timeframe structure are still bullish, Keep this card in candidate tier until it has an independent forward-simulation sample
+- historical_win_rate: unknown
+- historical_rr: unknown
+- sample_size: 0
+- strategy_tier: candidate
+- tier_score: 42.0
+- tier_rationale: adds a symmetric short-side framework that the prior card set lacked | requires higher-timeframe and BTC context instead of shorting solely because 24h change is negative | starts below core because no project-specific forward sample exists yet
+- tags: candidate, short, breakdown, retest, closed-candle, relative-weakness, multi-timeframe
+- source_posts: 0

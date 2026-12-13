@@ -1,5 +1,9 @@
 import asyncio
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable
+from datetime import UTC, datetime
+from math import isfinite, sqrt
+from statistics import median, pstdev
 
 from app.config import Settings, get_settings
 from app.data.binance_client import BinanceClient
@@ -29,28 +33,30 @@ class MarketCollector:
     async def collect_candidates(self) -> list[Candidate]:
         if hasattr(self.client, "session"):
             async with self.client.session() as request_session:
-                tickers = await self.client.get_24h_tickers(client=request_session)
+                tickers = list(await self.client.get_24h_tickers(client=request_session))
                 btc_trend = self._btc_trend(tickers)
+                market_context = self._cross_sectional_market_context(tickers)
                 raw_candidates = self._rank_tickers(tickers)
                 semaphore = asyncio.Semaphore(max(1, self.settings.snapshot_fetch_concurrency))
 
                 async def build_with_limit(ticker: dict) -> MarketSnapshot:
                     async with semaphore:
-                        return await self._build_snapshot(ticker, btc_trend, request_session)
+                        return await self._build_snapshot(ticker, btc_trend, market_context.get(ticker["symbol"], {}), request_session)
 
                 snapshots = await asyncio.gather(
                     *(build_with_limit(ticker) for ticker in raw_candidates),
                     return_exceptions=True,
                 )
         else:
-            tickers = await self.client.get_24h_tickers()
+            tickers = list(await self.client.get_24h_tickers())
             btc_trend = self._btc_trend(tickers)
+            market_context = self._cross_sectional_market_context(tickers)
             raw_candidates = self._rank_tickers(tickers)
             semaphore = asyncio.Semaphore(max(1, self.settings.snapshot_fetch_concurrency))
 
             async def build_with_limit(ticker: dict) -> MarketSnapshot:
                 async with semaphore:
-                    return await self._build_snapshot(ticker, btc_trend)
+                    return await self._build_snapshot(ticker, btc_trend, market_context.get(ticker["symbol"], {}))
 
             snapshots = await asyncio.gather(
                 *(build_with_limit(ticker) for ticker in raw_candidates),
@@ -74,20 +80,22 @@ class MarketCollector:
         symbol = symbol.upper()
         if hasattr(self.client, "session"):
             async with self.client.session() as request_session:
-                tickers = await self.client.get_24h_tickers(client=request_session)
+                tickers = list(await self.client.get_24h_tickers(client=request_session))
                 ticker = self._ticker_for_symbol(tickers, symbol)
                 if ticker is None:
                     return None
-                return await self._build_snapshot(ticker, self._btc_trend(tickers), request_session)
+                market_context = self._cross_sectional_market_context(tickers)
+                return await self._build_snapshot(ticker, self._btc_trend(tickers), market_context.get(symbol, {}), request_session)
 
-        tickers = await self.client.get_24h_tickers()
+        tickers = list(await self.client.get_24h_tickers())
         ticker = self._ticker_for_symbol(tickers, symbol)
         if ticker is None:
             return None
-        return await self._build_snapshot(ticker, self._btc_trend(tickers))
+        market_context = self._cross_sectional_market_context(tickers)
+        return await self._build_snapshot(ticker, self._btc_trend(tickers), market_context.get(symbol, {}))
 
-    def _rank_tickers(self, tickers: Iterable[dict]) -> list[dict]:
-        ranked: list[dict] = []
+    def _eligible_tickers(self, tickers: Iterable[dict]) -> list[dict]:
+        eligible: list[dict] = []
         for ticker in tickers:
             symbol = str(ticker.get("symbol", ""))
             quote_volume = float(ticker.get("quoteVolume", 0) or 0)
@@ -95,13 +103,44 @@ class MarketCollector:
                 continue
             if quote_volume < self.settings.min_volume_usdt:
                 continue
-            ranked.append(ticker)
+            eligible.append(ticker)
+        return eligible
+
+    def _rank_tickers(self, tickers: Iterable[dict]) -> list[dict]:
+        ranked = self._eligible_tickers(tickers)
         return sorted(
             ranked,
             key=lambda item: abs(float(item.get("priceChangePercent", 0) or 0))
             * float(item.get("quoteVolume", 0) or 0),
             reverse=True,
         )[: max(self.settings.max_candidates * self.settings.candidate_buffer_multiplier, self.settings.max_candidates)]
+
+    def _cross_sectional_market_context(self, tickers: Iterable[dict]) -> dict[str, dict[str, float]]:
+        eligible = self._eligible_tickers(tickers)
+        if not eligible:
+            return {}
+
+        changes = {
+            str(ticker.get("symbol", "")): float(ticker.get("priceChangePercent", 0) or 0)
+            for ticker in eligible
+        }
+        sorted_changes = sorted(changes.values())
+        btc_change = changes.get("BTCUSDT", 0.0)
+        breadth = sum(1 for change in changes.values() if change > 0) / len(changes)
+        denominator = max(len(sorted_changes) - 1, 1)
+        context: dict[str, dict[str, float]] = {}
+
+        for symbol, change in changes.items():
+            lower = bisect_left(sorted_changes, change)
+            upper = bisect_right(sorted_changes, change)
+            average_rank = (lower + upper - 1) / 2
+            percentile = 0.5 if len(sorted_changes) == 1 else average_rank / denominator
+            context[symbol] = {
+                "cross_sectional_momentum_percentile": round(percentile, 3),
+                "btc_relative_return_pct": round(change - btc_change, 3),
+                "market_breadth_score": round(breadth, 3),
+            }
+        return context
 
     @staticmethod
     def _ticker_for_symbol(tickers: Iterable[dict], symbol: str) -> dict | None:
@@ -114,9 +153,11 @@ class MarketCollector:
         self,
         ticker: dict,
         btc_trend: str,
+        market_context: dict[str, float] | None = None,
         client=None,
     ) -> MarketSnapshot:
         symbol = ticker["symbol"]
+        cross_sectional = market_context or {}
         if client is None:
             oi_task = self.client.get_open_interest(symbol)
             premium_task = self.client.get_premium_index(symbol)
@@ -165,13 +206,20 @@ class MarketCollector:
             btc_trend=btc_trend,
             funding_rate=funding_rate,
         )
+        relative_weakness_score = self._relative_weakness_score(
+            price_change_pct=price_change_pct,
+            quote_volume_24h=quote_volume_24h,
+            taker_buy_sell_ratio=taker_buy_sell_ratio,
+            btc_trend=btc_trend,
+            funding_rate=funding_rate,
+        )
         retest_quality_score = self._retest_quality_score(
             price_change_pct=price_change_pct,
             btc_trend=btc_trend,
             funding_rate=funding_rate,
             taker_buy_sell_ratio=taker_buy_sell_ratio,
         )
-        if context["distance_from_breakout_level_atr"] <= 0.35:
+        if context["breakout_acceptance_score"] > 0 and context["distance_from_breakout_level_atr"] <= 0.35:
             retest_quality_score = min(1.0, round(retest_quality_score + 0.08, 3))
         follow_through_score = self._follow_through_score(
             price_change_pct=price_change_pct,
@@ -207,13 +255,25 @@ class MarketCollector:
             market_regime=market_regime,
             reversal_stage=reversal_stage,
             relative_strength_score=relative_strength_score,
+            relative_weakness_score=relative_weakness_score,
+            cross_sectional_momentum_percentile=float(cross_sectional.get("cross_sectional_momentum_percentile", 0.5)),
+            btc_relative_return_pct=float(cross_sectional.get("btc_relative_return_pct", 0.0)),
+            market_breadth_score=float(cross_sectional.get("market_breadth_score", 0.5)),
+            risk_adjusted_trend_score=context["risk_adjusted_trend_score"],
             sector_strength_score=relative_strength_score,
             retest_quality_score=retest_quality_score,
             follow_through_score=follow_through_score,
             htf_trend_bias=context["htf_trend_bias"],
             breakout_acceptance_score=context["breakout_acceptance_score"],
+            breakout_volume_ratio=context["breakout_volume_ratio"],
             relative_volume_ratio=context["relative_volume_ratio"],
             atr=context["atr"],
+            atr_pct=context["atr_pct"],
+            wyckoff_effort_result_healthy=context["wyckoff_effort_result_healthy"],
+            wyckoff_confirmation_score=context["wyckoff_confirmation_score"],
+            taker_buy_volume_share=context["taker_buy_volume_share"],
+            retest_volume_ratio=context["retest_volume_ratio"],
+            directional_progress_atr=context["directional_progress_atr"],
             distance_from_vwap_atr=context["distance_from_vwap_atr"],
             distance_from_breakout_level_atr=context["distance_from_breakout_level_atr"],
         )
@@ -243,17 +303,40 @@ class MarketCollector:
         if snapshot.long_short_ratio and 0.75 <= snapshot.long_short_ratio <= 1.8:
             score += 10
             reasons.append("long/short ratio is within tradable range")
-        if snapshot.btc_trend in {"up", "flat"}:
+        if snapshot.btc_trend in {"flat", "down" if snapshot.price_change_pct_24h < 0 else "up"}:
             score += 15
-            reasons.append("BTC background is not hostile")
-        if snapshot.market_regime in {"trend_or_acceleration", "uptrend_pullback"}:
+            reasons.append("BTC background is aligned with the active direction")
+        if snapshot.market_regime in {"trend_or_acceleration", "uptrend_pullback", "downtrend_retest"}:
             score += 10
             tags.append("clean_regime")
             reasons.append("market regime is cleaner than late chop")
-        if snapshot.relative_strength_score >= self.settings.min_relative_strength_score:
+        if (
+            snapshot.price_change_pct_24h < 0
+            and snapshot.relative_weakness_score >= self.settings.min_relative_weakness_score
+        ):
+            score += 10
+            tags.append("relative_weakness_leader")
+            reasons.append("symbol is acting weaker than baseline")
+        elif snapshot.relative_strength_score >= self.settings.min_relative_strength_score:
             score += 10
             tags.append("relative_strength_leader")
             reasons.append("symbol is acting stronger than baseline")
+        if snapshot.cross_sectional_momentum_percentile >= self.settings.min_cross_sectional_leader_percentile:
+            score += 4
+            tags.append("cross_sectional_leader")
+            reasons.append("symbol ranks in the liquid-universe momentum leaders")
+        elif snapshot.cross_sectional_momentum_percentile <= self.settings.max_cross_sectional_laggard_percentile:
+            score += 4
+            tags.append("cross_sectional_laggard")
+            reasons.append("symbol ranks in the liquid-universe momentum laggards")
+        if abs(snapshot.risk_adjusted_trend_score) >= self.settings.min_risk_adjusted_trend_score:
+            score += 3
+            tags.append("risk_adjusted_trend")
+            reasons.append("completed-candle trend is consistent across multiple horizons")
+        if snapshot.atr_pct is not None and snapshot.atr_pct > self.settings.max_intraday_atr_pct:
+            score -= 8
+            tags.append("extreme_intraday_volatility")
+            reasons.append("intraday volatility is above the strategy risk regime")
         if snapshot.follow_through_score >= self.settings.min_follow_through_score:
             score += 8
             tags.append("follow_through_good")
@@ -262,14 +345,26 @@ class MarketCollector:
             score += 7
             tags.append("good_retest")
             reasons.append("retest quality is constructive")
-        if snapshot.breakout_acceptance_score is not None and snapshot.breakout_acceptance_score >= self.settings.min_breakout_acceptance_score:
+        if snapshot.breakout_acceptance_score and snapshot.breakout_acceptance_score >= self.settings.min_breakout_acceptance_score:
             score += 6
             tags.append("confirmed_breakout")
             reasons.append("breakout acceptance is being sustained")
-        if snapshot.relative_volume_ratio is not None and snapshot.relative_volume_ratio >= self.settings.min_relative_volume_ratio:
+        if snapshot.expansion_volume_ratio and snapshot.expansion_volume_ratio >= self.settings.min_relative_volume_ratio:
             score += 5
             tags.append("relative_volume_confirmed")
             reasons.append("relative volume confirms the active move")
+        if not snapshot.wyckoff_effort_result_healthy:
+            score -= 12
+            tags.append("wyckoff_effort_result_failure")
+            reasons.append("high volume is not producing enough directional price progress")
+        elif snapshot.wyckoff_confirmation_score >= 0.66:
+            score += 6
+            tags.append("wyckoff_confirmed")
+            reasons.append("volume expansion, retest effort, or taker flow confirms the price structure")
+        elif snapshot.wyckoff_confirmation_score >= 0.33:
+            score += 3
+            tags.append("wyckoff_supportive")
+            reasons.append("Wyckoff-style volume and price evidence is supportive")
         if snapshot.htf_trend_bias is not None and snapshot.htf_trend_bias >= self.settings.min_htf_trend_bias:
             score += 6
             tags.append("htf_bullish")
@@ -294,7 +389,8 @@ class MarketCollector:
             tags.append("first_reversal")
             reasons.append("setup still looks like a first reversal instead of late chop")
 
-        return Candidate(snapshot=snapshot, hard_score=min(max(score, 0), 100), tags=tags, reasons=reasons)
+        # Raw checklist points exceed 100 even before breakout evidence is added.
+        return Candidate(snapshot=snapshot, hard_score=round(min(max(score / 2, 0), 100), 3), tags=tags, reasons=reasons)
 
     def _apply_onchain_signal(
         self,
@@ -451,6 +547,29 @@ class MarketCollector:
         return round(max(0.0, min(score, 1.0)), 3)
 
     @staticmethod
+    def _relative_weakness_score(
+        price_change_pct: float,
+        quote_volume_24h: float,
+        taker_buy_sell_ratio: float | None,
+        btc_trend: str,
+        funding_rate: float | None,
+    ) -> float:
+        score = 0.45
+        if price_change_pct < -4:
+            score += 0.18
+        elif price_change_pct < -1.5:
+            score += 0.10
+        if quote_volume_24h > 100_000_000:
+            score += 0.12
+        if taker_buy_sell_ratio and taker_buy_sell_ratio < 0.95:
+            score += 0.12
+        if btc_trend in {"down", "flat"}:
+            score += 0.06
+        if funding_rate is not None and abs(funding_rate) < 0.001:
+            score += 0.04
+        return round(max(0.0, min(score, 1.0)), 3)
+
+    @staticmethod
     def _retest_quality_score(
         price_change_pct: float,
         btc_trend: str,
@@ -460,9 +579,13 @@ class MarketCollector:
         score = 0.35
         if 1.5 <= abs(price_change_pct) <= 6:
             score += 0.20
-        if btc_trend in {"up", "flat"}:
+        if (price_change_pct >= 0 and btc_trend in {"up", "flat"}) or (
+            price_change_pct < 0 and btc_trend in {"down", "flat"}
+        ):
             score += 0.12
-        if taker_buy_sell_ratio and 1.0 <= taker_buy_sell_ratio <= 1.2:
+        if price_change_pct >= 0 and taker_buy_sell_ratio and 1.0 <= taker_buy_sell_ratio <= 1.2:
+            score += 0.15
+        if price_change_pct < 0 and taker_buy_sell_ratio and 0.8 <= taker_buy_sell_ratio <= 1.0:
             score += 0.15
         if funding_rate is not None and abs(funding_rate) < 0.001:
             score += 0.08
@@ -482,7 +605,9 @@ class MarketCollector:
             score += 0.18
         if oi and oi > 0:
             score += 0.12
-        if taker_buy_sell_ratio and taker_buy_sell_ratio > 1.04:
+        if price_change_pct >= 0 and taker_buy_sell_ratio and taker_buy_sell_ratio > 1.04:
+            score += 0.16
+        if price_change_pct < 0 and taker_buy_sell_ratio and taker_buy_sell_ratio < 0.96:
             score += 0.16
         return round(max(0.0, min(score, 1.0)), 3)
 
@@ -498,7 +623,9 @@ class MarketCollector:
         if abs(price_change_pct) >= 4 and quote_volume_24h > 100_000_000:
             return "trend_or_acceleration"
         if 1.5 <= abs(price_change_pct) <= 4 and btc_trend in {"up", "flat"}:
-            return "uptrend_pullback"
+            return "uptrend_pullback" if price_change_pct > 0 else "downtrend_retest"
+        if -4 <= price_change_pct <= -1.5 and btc_trend == "down":
+            return "downtrend_retest"
         return "transition"
 
     @staticmethod
@@ -530,9 +657,9 @@ class MarketCollector:
 
     @staticmethod
     def _safe_klines(payload) -> list[list]:
-        if not isinstance(payload, list):
+        if not isinstance(payload, list) or not all(isinstance(item, list) for item in payload):
             return []
-        return [item for item in payload if isinstance(item, list)]
+        return payload
 
     @staticmethod
     def _derive_execution_context(
@@ -541,29 +668,93 @@ class MarketCollector:
         klines_5m: list[list],
         klines_1h: list[list],
         klines_4h: list[list],
-    ) -> dict[str, float]:
-        relative_volume_ratio = MarketCollector._relative_volume_ratio(klines_5m)
-        atr = MarketCollector._atr(klines_5m)
-        vwap = MarketCollector._vwap(klines_5m)
-        breakout_level = MarketCollector._breakout_level(klines_5m, price_change_pct)
+    ) -> dict[str, float | bool | None]:
+        completed_5m = MarketCollector._completed_klines(klines_5m)
+        completed_1h = MarketCollector._completed_klines(klines_1h)
+        completed_4h = MarketCollector._completed_klines(klines_4h)
+        relative_volume_ratio = MarketCollector._relative_volume_ratio(completed_5m)
+        atr = MarketCollector._atr(completed_5m)
+        vwap = MarketCollector._vwap(completed_5m)
+        breakout_level = MarketCollector._breakout_level(completed_5m, price_change_pct)
+        breakout_volume = MarketCollector._breakout_volume_ratio(completed_5m, price_change_pct, breakout_level)
         distance_from_vwap_atr = abs(price - vwap) / atr if atr > 0 and vwap > 0 else 0.0
-        distance_from_breakout_level_atr = abs(price - breakout_level) / atr if atr > 0 and breakout_level > 0 else 0.0
+        distance_from_breakout_level_atr = abs(price - breakout_level) / atr if atr > 0 and breakout_level > 0 else None
         breakout_acceptance_score = MarketCollector._breakout_acceptance_score(
             price=price,
             price_change_pct=price_change_pct,
             breakout_level=breakout_level,
             atr=atr,
-            relative_volume_ratio=relative_volume_ratio,
-            klines_5m=klines_5m,
+            relative_volume_ratio=breakout_volume,
+            klines_5m=completed_5m,
+        )
+        wyckoff = MarketCollector._wyckoff_context(
+            klines_5m=completed_5m,
+            price_change_pct=price_change_pct,
+            atr=atr,
+            breakout_level=breakout_level,
         )
         return {
-            "htf_trend_bias": MarketCollector._htf_trend_bias(klines_1h, klines_4h),
+            "htf_trend_bias": MarketCollector._htf_trend_bias(completed_1h, completed_4h),
             "breakout_acceptance_score": breakout_acceptance_score,
+            "breakout_volume_ratio": round(breakout_volume, 4),
             "relative_volume_ratio": round(relative_volume_ratio, 3),
             "atr": round(atr, 8),
+            "atr_pct": round(atr / price, 6) if atr > 0 and price > 0 else None,
+            "risk_adjusted_trend_score": MarketCollector._risk_adjusted_trend_score(completed_1h, completed_4h),
+            **wyckoff,
             "distance_from_vwap_atr": round(distance_from_vwap_atr, 3),
-            "distance_from_breakout_level_atr": round(distance_from_breakout_level_atr, 3),
+            "distance_from_breakout_level_atr": (
+                round(distance_from_breakout_level_atr, 3) if distance_from_breakout_level_atr is not None else None
+            ),
         }
+
+    @staticmethod
+    def _risk_adjusted_trend_score(klines_1h: list[list], klines_4h: list[list]) -> float:
+        components: list[tuple[float, float]] = []
+        horizons = (
+            (klines_1h, 6, 0.35),
+            (klines_1h, 24, 0.35),
+            (klines_4h, 18, 0.30),
+        )
+        for klines, lookback, weight in horizons:
+            closes = [float(item[4]) for item in klines if len(item) > 4 and float(item[4]) > 0]
+            if len(closes) <= lookback:
+                continue
+            returns = [closes[index] / closes[index - 1] - 1 for index in range(1, len(closes))]
+            volatility_window = returns[-min(len(returns), max(lookback, 12)) :]
+            realized_volatility = max(
+                pstdev(volatility_window) if len(volatility_window) > 1 else 0.0,
+                sum(abs(value) for value in volatility_window) / len(volatility_window),
+                1e-6,
+            )
+            horizon_return = closes[-1] / closes[-1 - lookback] - 1
+            normalized = horizon_return / (realized_volatility * sqrt(lookback))
+            components.append((max(-3.0, min(normalized, 3.0)) / 3.0, weight))
+
+        if not components:
+            return 0.0
+        total_weight = sum(weight for _, weight in components)
+        return round(sum(value * weight for value, weight in components) / total_weight, 3)
+
+    @staticmethod
+    def _completed_klines(klines: list[list]) -> list[list]:
+        """Return only candles whose Binance close timestamp has passed."""
+        now_ms = int(datetime.now(UTC).timestamp() * 1000)
+        completed: list[list] = []
+        for candle in klines:
+            try:
+                if len(candle) > 6 and int(candle[6]) > now_ms:
+                    continue
+                high, low, close, volume = map(float, candle[2:6])
+            except (TypeError, ValueError, OverflowError):
+                return []
+            # Never splice a broken bar out of the confirmation window.
+            if not all(isfinite(x) for x in (high, low, close, volume)):
+                return []
+            if not (0 < low <= close <= high) or volume < 0:
+                return []
+            completed.append(candle)
+        return completed
 
     @staticmethod
     def _relative_volume_ratio(klines: list[list]) -> float:
@@ -611,14 +802,25 @@ class MarketCollector:
 
     @staticmethod
     def _breakout_level(klines: list[list], price_change_pct: float) -> float:
-        if len(klines) < 6:
+        # Freeze the channel before the three confirmation bars.
+        if len(klines) < 23:
             return 0.0
-        lookback = klines[:-1][-20:]
-        if not lookback:
-            return 0.0
+        lookback = klines[-23:-3]
         if price_change_pct >= 0:
             return max(float(candle[2]) for candle in lookback)
         return min(float(candle[3]) for candle in lookback)
+
+    @staticmethod
+    def _breakout_volume_ratio(klines: list[list], price_change_pct: float, level: float) -> float:
+        if level <= 0 or len(klines) < 23:
+            return 0.0
+        baseline = sum(float(bar[5]) for bar in klines[-23:-3]) / 20
+        if not isfinite(baseline) or baseline <= 0:
+            return 0.0
+        side = 1 if price_change_pct >= 0 else -1
+        # Only an outside close can supply volume for a subsequent quiet retest.
+        volumes = [float(bar[5]) for bar in klines[-3:] if side * (float(bar[4]) - level) > 0]
+        return max(volumes, default=0.0) / baseline
 
     @staticmethod
     def _breakout_acceptance_score(
@@ -629,17 +831,132 @@ class MarketCollector:
         relative_volume_ratio: float,
         klines_5m: list[list],
     ) -> float:
-        if breakout_level <= 0 or atr <= 0 or len(klines_5m) < 3:
-            return 0.5
+        if len(klines_5m) < 23 or not all(
+            isfinite(value) and value > 0 for value in (price, breakout_level, atr, relative_volume_ratio)
+        ):
+            return 0.0
+        if relative_volume_ratio < 1:
+            return 0.0
+        side = 1 if price_change_pct >= 0 else -1
         recent_closes = [float(candle[4]) for candle in klines_5m[-3:]]
-        if price_change_pct >= 0:
-            accepted = sum(1 for close in recent_closes if close >= breakout_level)
-            distance_bonus = max(0.0, 1 - max(price - breakout_level, 0.0) / (atr * 1.5))
-        else:
-            accepted = sum(1 for close in recent_closes if close <= breakout_level)
-            distance_bonus = max(0.0, 1 - max(breakout_level - price, 0.0) / (atr * 1.5))
-        score = 0.25 + accepted * 0.18 + min(relative_volume_ratio, 2.0) * 0.12 + distance_bonus * 0.18
+        accepted = 0
+        for close in recent_closes:
+            if not isfinite(close) or close <= 0:
+                return 0.0
+            distance = side * (close - breakout_level) / atr
+            if distance > 0:
+                accepted += 1
+            elif accepted and distance < -0.1:
+                return 0.0
+        distance = side * (price - breakout_level) / atr
+        if not accepted or distance < -0.1:
+            return 0.0
+        proximity = max(0.0, 1 - abs(distance) / 1.5)
+        score = 0.22 + accepted * 0.12 + min(relative_volume_ratio, 2.0) * 0.12 + proximity * 0.18
         return round(max(0.0, min(score, 1.0)), 3)
+
+    @staticmethod
+    def _wyckoff_context(
+        *,
+        klines_5m: list[list],
+        price_change_pct: float,
+        atr: float,
+        breakout_level: float,
+    ) -> dict[str, float | bool | None]:
+        default: dict[str, float | bool | None] = {
+            "wyckoff_effort_result_healthy": True,
+            "wyckoff_confirmation_score": 0.0,
+            "taker_buy_volume_share": None,
+            "retest_volume_ratio": None,
+            "directional_progress_atr": None,
+        }
+        if atr <= 0 or len(klines_5m) < 6:
+            return default
+
+        recent = klines_5m[-6:]
+        try:
+            volumes = [max(float(candle[5]), 0.0) for candle in recent]
+            spreads = [max(float(candle[2]) - float(candle[3]), 0.0) for candle in recent]
+            latest = recent[-1]
+            latest_high = float(latest[2])
+            latest_low = float(latest[3])
+            latest_close = float(latest[4])
+            comparison_close = float(recent[-3][4])
+        except (IndexError, TypeError, ValueError):
+            return default
+
+        baseline_volume = sum(volumes[:-1]) / max(len(volumes[:-1]), 1)
+        relative_volume = volumes[-1] / baseline_volume if baseline_volume > 0 else 1.0
+        baseline_spread = median(spreads[:-1]) if any(spreads[:-1]) else atr
+        spread_ratio = spreads[-1] / baseline_spread if baseline_spread > 0 else 1.0
+        candle_range = max(latest_high - latest_low, 1e-12)
+        close_location = (latest_close - latest_low) / candle_range
+        direction = 1.0 if price_change_pct >= 0 else -1.0
+        directional_progress_atr = direction * (latest_close - comparison_close) / atr
+
+        taker_buy_volume_share: float | None = None
+        if len(latest) > 9 and volumes[-1] > 0:
+            try:
+                taker_buy_volume_share = max(0.0, min(float(latest[9]) / volumes[-1], 1.0))
+            except (TypeError, ValueError):
+                taker_buy_volume_share = None
+
+        effort_result_failure = relative_volume >= 1.5 and directional_progress_atr < 0.2
+        accepted_breakout = (
+            breakout_level > 0
+            and (
+                (direction > 0 and latest_close >= breakout_level)
+                or (direction < 0 and latest_close <= breakout_level)
+            )
+        )
+        closes_near_directional_edge = close_location >= 0.75 if direction > 0 else close_location <= 0.25
+        strong_breakout_effort = (
+            accepted_breakout
+            and relative_volume >= 1.5
+            and spread_ratio >= 1.2
+            and closes_near_directional_edge
+        )
+
+        prior_peak_volume = max(volumes[-4:-1]) if any(volumes[-4:-1]) else baseline_volume
+        retest_volume_ratio = volumes[-1] / prior_peak_volume if prior_peak_volume > 0 else None
+        retest_holds = (
+            breakout_level > 0
+            and (
+                (direction > 0 and latest_close >= breakout_level - atr * 0.1)
+                or (direction < 0 and latest_close <= breakout_level + atr * 0.1)
+            )
+        )
+        low_effort_retest = bool(
+            retest_volume_ratio is not None
+            and retest_volume_ratio <= 0.8
+            and spreads[-1] <= atr * 0.8
+            and retest_holds
+        )
+        taker_flow_aligned = (
+            taker_buy_volume_share is not None
+            and (
+                (direction > 0 and taker_buy_volume_share >= 0.55)
+                or (direction < 0 and taker_buy_volume_share <= 0.45)
+            )
+        )
+        confirmation_score = sum(
+            (strong_breakout_effort, low_effort_retest, taker_flow_aligned)
+        ) / 3
+        return {
+            "wyckoff_effort_result_healthy": not effort_result_failure,
+            "wyckoff_confirmation_score": round(confirmation_score, 3),
+            "taker_buy_volume_share": (
+                round(taker_buy_volume_share, 3)
+                if taker_buy_volume_share is not None
+                else None
+            ),
+            "retest_volume_ratio": (
+                round(retest_volume_ratio, 3)
+                if retest_volume_ratio is not None
+                else None
+            ),
+            "directional_progress_atr": round(directional_progress_atr, 3),
+        }
 
     @staticmethod
     def _ema(values: list[float], period: int) -> float:
