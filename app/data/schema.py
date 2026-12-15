@@ -142,6 +142,7 @@ class CandidateDiagnostic(BaseModel):
     analysis: AnalysisResult
     risk: RiskDecision
     tradeable: bool
+    rejection_reason: str | None = None
     signal: TradeSignal | None = None
     strategy_tier_mode: str = "all"
     strategy_matches: list[StrategyMatchDiagnostic] = Field(default_factory=list)

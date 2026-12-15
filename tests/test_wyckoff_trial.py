@@ -19,7 +19,9 @@ def test_tencent_template_matches_v4_simulation_rules():
     local = Settings(_env_file=project / ".env.prod.sim.example")
     cloud = Settings(_env_file=project / ".env.tencent.prod.example")
     assert cloud.use_simulation and not cloud.live_trading_enabled and not cloud.live_force_immediate_entry_for_testing
-    assert cloud.scan_interval_seconds == 120 and cloud.max_candidates == 30
+    assert cloud.scan_interval_seconds == 120 and cloud.max_candidates == 60
+    assert cloud.candidate_buffer_multiplier == 1
+    assert not cloud.onchain_signal_snapshot_file and cloud.onchain_risk_snapshot_file
     for key in (
         "signal_strategy_card_allowlist", "signal_strategy_tier_mode", "require_strategy_card_match",
         "min_breakout_acceptance_score", "min_relative_volume_ratio", "min_rr", "confidence_threshold",

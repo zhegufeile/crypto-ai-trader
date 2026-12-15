@@ -54,9 +54,9 @@
         <span class="hero-sub">Active and waiting entries</span>
       </article>
       <article class="hero-card">
-        <span class="hero-label">New Strategy Win Rate</span>
-        <strong id="hero-win-rate">0%</strong>
-        <span id="hero-win-rate-target" class="hero-sub">Target 75% after 100 closed trades</span>
+        <span class="hero-label">扣费后胜率 · 已平仓</span>
+        <strong id="hero-win-rate">—</strong>
+        <span id="hero-win-rate-target" class="hero-sub">暂无样本</span>
       </article>
       <article class="hero-card">
         <span class="hero-label">Fees (24h / Total)</span>
@@ -74,6 +74,12 @@
     </nav>
 
     <section id="view-overview" class="view active">
+      <div class="summary-grid" aria-label="自动扫描统计">
+        <div class="stat-card"><span class="stat-label">自动扫描 · 近 24 小时</span><strong id="scan-rounds">—</strong><span class="hero-sub" id="scan-since"></span></div>
+        <div class="stat-card"><span class="stat-label">累计评估次数 / 信号</span><strong id="scan-totals">—</strong><span class="hero-sub">同一标的每轮独立计数</span></div>
+        <div class="stat-card"><span class="stat-label">最近一轮 · 候选 / 匹配 / 信号</span><strong id="scan-last">—</strong><span class="hero-sub" id="scan-time"></span></div>
+        <div class="stat-card"><span class="stat-label">最近一轮 · 主要拦截原因</span><div class="mini-list" id="scan-reasons">等待自动扫描</div></div>
+      </div>
       <div class="overview-grid">
         <article class="panel chart-panel">
           <div class="panel-head">
@@ -123,7 +129,7 @@
           </div>
           <div class="split-grid">
             <div class="info-box">
-              <strong>Top Strategies</strong>
+              <strong>策略卡 · 已平仓净收益</strong>
               <div id="overview-leaderboard" class="mini-list"></div>
             </div>
             <div class="info-box">
@@ -201,12 +207,13 @@
         <div>
           <p class="eyebrow">Live Filter</p>
           <h2>Candidate Diagnostics</h2>
-          <p class="section-lead">Review why a coin passes or gets rejected, and see which strategy cards are boosting it.</p>
+          <p class="section-lead" id="diag-source">默认显示自动扫描快照。切换策略模式只做预览，不会发单。</p>
         </div>
       </div>
 
       <div class="mode-switch" role="group" aria-label="Strategy tier mode">
-        <button id="diag-mode-candidate-only" class="mode-button active" type="button">Candidate Only</button>
+        <button id="diag-mode-scheduled" class="mode-button active" type="button">最近自动扫描</button>
+        <button id="diag-mode-candidate-only" class="mode-button" type="button">Candidate Only</button>
         <button id="diag-mode-core-candidate" class="mode-button" type="button">Core + Candidate</button>
         <button id="diag-mode-core-only" class="mode-button" type="button">Core Only</button>
         <button id="diag-mode-all" class="mode-button" type="button">All Tiers</button>
@@ -238,6 +245,6 @@
       <section id="journal" class="cards positions-cards"></section>
     </section>
   </main>
-  <script src="/assets/app.js"></script>
+  <script src="/assets/app.js?v=scan-v4"></script>
 </body>
 </html>

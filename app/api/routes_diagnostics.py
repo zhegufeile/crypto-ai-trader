@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlmodel import Session
 
 from app.config import Settings, get_settings
@@ -11,6 +11,16 @@ from app.storage.db import get_session
 from app.storage.repositories import TradeRepository
 
 router = APIRouter(prefix="/diagnostics", tags=["diagnostics"])
+
+
+@router.get("/scans")
+async def scheduled_scans(request: Request, details: bool = False) -> dict:
+    monitor = request.app.state.scan_monitor
+    summary = monitor.summary()
+    summary["running"] = bool(request.app.state.scheduler.running)
+    if details:
+        summary["diagnostics"] = monitor.diagnostics
+    return summary
 
 
 @router.get("/candidates")

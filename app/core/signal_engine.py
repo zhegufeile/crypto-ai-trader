@@ -41,6 +41,7 @@ class SignalEngine:
         self.scorer = scorer or SignalScorer()
         self.risk_manager = risk_manager or RiskManager(self.settings)
         self.strategy_store = StrategyStore()
+        self._scan_cards: list[StrategyCard] | None = None
         self.strategies = strategies or [
             BreakoutStrategy(),
             BreakoutRetestConfirmationStrategy(),
@@ -58,6 +59,7 @@ class SignalEngine:
         strategy_tier_mode: str = "all",
         active_trades=None,
         recent_closed_trades=None,
+        diagnostics_out: list[CandidateDiagnostic] | None = None,
     ) -> list[TradeSignal]:
         ranked = self.diagnose_candidates(
             candidates,
@@ -67,6 +69,8 @@ class SignalEngine:
             active_trades=active_trades,
             recent_closed_trades=recent_closed_trades,
         )
+        if diagnostics_out is not None:
+            diagnostics_out.extend(ranked)
         return [item.signal for item in ranked if item.signal is not None]
 
     def diagnose_candidates(
@@ -78,17 +82,22 @@ class SignalEngine:
         active_trades=None,
         recent_closed_trades=None,
     ) -> list[CandidateDiagnostic]:
-        diagnostics = [
-            self._evaluate_candidate(
-                candidate,
-                open_positions=open_positions,
-                realized_pnl_today=realized_pnl_today,
-                strategy_tier_mode=strategy_tier_mode,
-                active_trades=active_trades,
-                recent_closed_trades=recent_closed_trades,
-            )
-            for candidate in candidates
-        ]
+        # Use one consistent version of each card throughout the scan.
+        self._scan_cards = self.strategy_store.list_cards() if candidates else []
+        try:
+            diagnostics = [
+                self._evaluate_candidate(
+                    candidate,
+                    open_positions=open_positions,
+                    realized_pnl_today=realized_pnl_today,
+                    strategy_tier_mode=strategy_tier_mode,
+                    active_trades=active_trades,
+                    recent_closed_trades=recent_closed_trades,
+                )
+                for candidate in candidates
+            ]
+        finally:
+            self._scan_cards = None
         diagnostics.sort(key=lambda item: (
             not item.tradeable,
             -(item.signal.score if item.signal else item.hard_score),
@@ -121,6 +130,7 @@ class SignalEngine:
                 continue
             item.tradeable = False
             item.signal = None
+            item.rejection_reason = item.reasons[-1]
         return sorted(diagnostics, key=lambda item: not item.tradeable)
 
     def _evaluate_candidate(
@@ -136,7 +146,9 @@ class SignalEngine:
         candidate = candidate.model_copy(deep=True)
         self._apply_strategy_scores(candidate)
         self._apply_framework_scores(candidate)
+        before_cards = len(candidate.reasons)
         strategy_matches = self._apply_kol_cards(candidate, strategy_tier_mode=strategy_tier_mode)
+        card_reasons = candidate.reasons[before_cards:]
         analysis = normalize_analysis(self.analyst.analyze(candidate))
         risk = self.risk_manager.evaluate(
             candidate,
@@ -147,11 +159,15 @@ class SignalEngine:
             recent_closed_trades=recent_closed_trades,
         )
         signal = None
+        rejection_reason = risk.reasons[0] if not risk.allowed and risk.reasons else None
+        if self.settings.require_strategy_card_match and not strategy_matches and card_reasons:
+            rejection_reason = card_reasons[0]
         if risk.allowed and analysis.entry and analysis.stop_loss and analysis.take_profit:
             score = self.scorer.score(candidate, analysis)
             quality_gate_reasons = self._quality_gate_reasons(candidate, analysis, strategy_matches, score)
             if quality_gate_reasons:
                 candidate.reasons.extend(quality_gate_reasons)
+                rejection_reason = rejection_reason or quality_gate_reasons[0]
             else:
                 signal = TradeSignal(
                     symbol=analysis.symbol,
@@ -177,6 +193,7 @@ class SignalEngine:
             analysis=analysis,
             risk=risk,
             tradeable=signal is not None,
+            rejection_reason=rejection_reason if signal is None else None,
             signal=signal,
             strategy_tier_mode=strategy_tier_mode,
             strategy_matches=strategy_matches,
@@ -308,7 +325,7 @@ class SignalEngine:
         candidate: Candidate,
         strategy_tier_mode: str = "all",
     ) -> list[StrategyMatchDiagnostic]:
-        cards = self.strategy_store.list_cards()
+        cards = self._scan_cards if self._scan_cards is not None else self.strategy_store.list_cards()
         if not cards:
             return []
 
@@ -330,6 +347,8 @@ class SignalEngine:
             if not self._is_tier_enabled(card_tier, strategy_tier_mode):
                 continue
             if not self._card_market_state_matches(card, candidate.snapshot):
+                if card_allowlist:
+                    candidate.reasons.append(f"{card.name} does not support this market regime")
                 continue
             invalidation = self._card_invalidation(card, candidate.snapshot)
             if invalidation:

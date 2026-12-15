@@ -6,7 +6,8 @@ const state = {
   positions: [],
   journal: [],
   activeView: "overview",
-  diagnosticMode: "candidate-only",
+  diagnosticMode: "scheduled",
+  previewId: 0,
   strategyTier: "all",
   strategyPage: 1,
   strategyPageSize: 6,
@@ -52,6 +53,14 @@ const els = {
   search: document.getElementById("search"),
   sort: document.getElementById("sort"),
   diagModeCandidateOnly: document.getElementById("diag-mode-candidate-only"),
+  diagScheduled: document.getElementById("diag-mode-scheduled"),
+  diagSource: document.getElementById("diag-source"),
+  scanRounds: document.getElementById("scan-rounds"),
+  scanSince: document.getElementById("scan-since"),
+  scanTotals: document.getElementById("scan-totals"),
+  scanLast: document.getElementById("scan-last"),
+  scanTime: document.getElementById("scan-time"),
+  scanReasons: document.getElementById("scan-reasons"),
   diagModeCoreCandidate: document.getElementById("diag-mode-core-candidate"),
   diagModeCoreOnly: document.getElementById("diag-mode-core-only"),
   diagModeAll: document.getElementById("diag-mode-all"),
@@ -161,6 +170,7 @@ async function fetchJson(path) {
 async function loadAccount() {
   state.account = await fetchJson("/account/summary");
   renderAccount();
+  renderOverview();
 }
 
 async function loadCards() {
@@ -173,10 +183,56 @@ async function loadCards() {
   renderOverview();
 }
 
-async function loadDiagnostics() {
-  state.diagnostics = await fetchJson(`/diagnostics/candidates?limit=10&tier_mode=${encodeURIComponent(state.diagnosticMode)}`);
+const reasonLabels = {
+  "needs a confirmed channel break with volume": "未确认放量突破",
+  "does not support this market regime": "行情类型不符",
+  "expects stronger relative volume": "相对成交量不足",
+  "expects cleaner breakout acceptance": "突破未站稳",
+  "invalidated: failed_follow_through_after_breakout": "突破后动能不足",
+  "requires a bottom-quintile liquid-universe laggard that trails BTC": "相对弱势不够",
+  "requires a top-quintile liquid-universe leader that beats BTC": "相对强势不够",
+  "requires negative breadth across the liquid universe": "下跌覆盖面不足",
+  "requires positive breadth across the liquid universe": "上涨覆盖面不足",
+  "requires entry near the breakout retest": "偏离回踩位",
+  "consecutive loss cooldown is active": "连亏冷却中",
+  "daily loss circuit breaker is active": "触发单日亏损上限",
+};
+
+function reasonLabel(reason) {
+  const clean = reason.replace(/^candidate_institutional_wyckoff_retest_(long|short)_v4 /, "");
+  return reasonLabels[clean] || clean;
+}
+
+function showDiagnostics(items, label) {
+  state.diagnostics = items;
+  els.diagSource.textContent = label;
   renderDiagnosticStats(state.diagnostics);
   renderDiagnostics(state.diagnostics);
+}
+
+async function loadScans() {
+  const details = state.activeView === "diagnostics" && state.diagnosticMode === "scheduled";
+  const scan = await fetchJson(`/diagnostics/scans?details=${details}`);
+  const last = scan.latest;
+  const statuses = {error: "扫描失败", empty: "未取得候选", circuit_breaker: "触发交易熔断", ok: "扫描完成"};
+  const status = !scan.running ? "调度未运行" : scan.stale ? "扫描已超时" : statuses[last?.status] || "等待首次扫描";
+  els.scanRounds.textContent = String(scan.rounds);
+  els.scanSince.textContent = `自 ${fmtTime(scan.since)} · 失败 ${scan.failed} 轮`;
+  els.scanTotals.textContent = `${scan.candidates} / ${scan.signals}`;
+  els.scanLast.textContent = last ? `${last.candidates} / ${last.card_matches} / ${last.signals}` : "—";
+  els.scanTime.textContent = `${status} · ${fmtTime(last?.completed_at)}`;
+  const totals = new Map();
+  for (const [reason, count] of Object.entries(last?.rejections || {})) {
+    const key = reasonLabel(reason);
+    totals.set(key, (totals.get(key) || 0) + count);
+  }
+  const top = [...totals].sort((a, b) => b[1] - a[1]).slice(0, 3);
+  els.scanReasons.textContent = top.length
+    ? top.map(([reason, count]) => `${reason} × ${count}`).join(" · ")
+    : last?.status === "ok" ? "无拦截" : status;
+  if (details && state.diagnosticMode === "scheduled") {
+    showDiagnostics(scan.diagnostics, `${status} · ${fmtTime(last?.completed_at)} · 自动扫描快照，切换其他模式仅预览`);
+  }
 }
 
 async function loadPositions() {
@@ -194,20 +250,21 @@ async function loadJournal() {
 
 function renderAccount() {
   const account = state.account || {};
-  els.runtimeStatus.textContent = "Simulation runtime online";
+  els.runtimeStatus.textContent = account.mode === "simulation" ? "模拟盘" : "实盘";
   els.runtimeMode.textContent = `Mode ${account.mode || "simulation"}`;
   els.runtimeUpdated.textContent = `Updated ${fmtTime(account.updated_at)}`;
   els.heroEquity.textContent = fmtNum(account.equity_usdt);
-  els.heroEquity.className = pnlClass(account.total_pnl_usdt);
+  els.heroEquity.className = pnlClass(account.net_pnl_usdt);
   els.heroAvailable.textContent = fmtNum(account.available_balance_usdt);
   els.heroPnl24h.textContent = fmtNum(account.realized_pnl_24h_usdt);
   els.heroPnl24h.className = pnlClass(account.realized_pnl_24h_usdt);
   els.heroOpenPending.textContent = `${account.open_positions || 0} / ${account.pending_positions || 0}`;
   const trial = account.strategy_trial || {};
-  els.heroWinRate.textContent = fmtPct(trial.enabled ? trial.win_rate : account.win_rate || 0);
+  const sample = trial.enabled ? trial : account;
+  els.heroWinRate.textContent = sample.closed_trades ? fmtPct(sample.win_rate) : "—";
   els.heroWinRateTarget.textContent = trial.enabled
-    ? `tier ${trial.performance_tier || "collecting"} | min ${fmtPct(trial.minimum_win_rate ?? trial.target_win_rate)} / target ${fmtPct(trial.preferred_win_rate)} / excellent ${fmtPct(trial.exceptional_win_rate)} | 95% floor ${fmtPct(trial.min_confidence_bound)} | ${trial.closed_trades || 0}/${trial.min_closed_trades || 0}`
-    : "Resolved trades only";
+    ? `${trial.closed_trades ? trial.wins + " 胜 / " + trial.closed_trades + " 笔" : "暂无样本"} · 目标 ${fmtPct(trial.target_win_rate)}–${fmtPct(trial.preferred_win_rate)}`
+    : (sample.closed_trades ? "仅统计已平仓单" : "暂无样本");
   els.heroFees.textContent = `${fmtNum(account.fees_24h_usdt)} / ${fmtNum(account.total_fees_usdt)}`;
   els.overviewCapitalInUse.textContent = fmtNum(account.capital_in_use_usdt);
   els.overviewRealized.textContent = fmtNum(account.realized_pnl_usdt);
@@ -275,12 +332,15 @@ function renderEquityChart(points) {
 
 function renderOverview() {
   els.overviewCardCount.textContent = String(state.cards.length);
-  const attribution = (state.account?.strategy_attribution || []);
+  const trial = state.account?.strategy_trial;
+  const attribution = trial?.enabled ? trial.per_strategy : (state.account?.strategy_attribution || []);
   els.overviewLeaderboard.innerHTML = attribution.length
-    ? attribution.slice(0, 4).map((item, index) => `
+    ? attribution.slice(0, 4).map((item) => `
         <div class="mini-item">
-          <strong>#${index + 1} ${escapeHtml(item.strategy_name)}</strong>
-          <span>PnL ${fmtNum(item.total_pnl_usdt)} | win ${fmtPct(item.win_rate || 0)} | closed ${item.closed_trades || 0}</span>
+          <strong>${escapeHtml(item.strategy_name.replace(/^candidate_institutional_wyckoff_retest_(long|short)_v4$/, (_, side) => side === "long" ? "V4 做多" : "V4 做空"))}
+            · ${item.closed_trades ? fmtPct(item.win_rate) : "暂无样本"}</strong>
+          <span>${item.wins} 胜 · ${item.losses} 负 · ${item.closed_trades - item.wins - item.losses} 平 · ${item.closed_trades}${trial?.enabled ? "/" + trial.min_closed_trades : ""} 笔
+          <br>净收益 ${fmtNum(item.net_realized_pnl_after_fees_usdt ?? item.realized_pnl_usdt - item.total_fees_usdt)} U</span>
         </div>
       `).join("")
     : '<div class="empty">No strategy attribution yet.</div>';
@@ -484,7 +544,7 @@ function renderDiagnostics(items) {
           <div class="diagnostic-box">
             <strong>Execution Context</strong>
             Breakout accept ${fmtNum(snapshot.breakout_acceptance_score ?? 0)}<br>
-            Relative volume ${fmtNum(snapshot.relative_volume_ratio ?? 0)}x<br>
+            突破量比 ${fmtNum(snapshot.breakout_volume_ratio)}x · 最新量比 ${fmtNum(snapshot.relative_volume_ratio)}x<br>
             VWAP distance ${fmtNum(snapshot.distance_from_vwap_atr ?? 0)} ATR<br>
             Breakout distance ${fmtNum(snapshot.distance_from_breakout_level_atr ?? 0)} ATR
           </div>
@@ -511,7 +571,7 @@ function renderDiagnostics(items) {
           <strong>Strategy Weighting (${escapeHtml(item.strategy_tier_mode || state.diagnosticMode)})</strong>
           ${strategyMatches ? `<ul class="reason-list">${strategyMatches}</ul>` : "No matched cards under this mode."}
         </div>
-        <ul class="reason-list">${(risk.reasons || item.reasons || []).slice(0, 4).map((reason) => `<li>${escapeHtml(reason)}</li>`).join("") || "<li>No reasons recorded.</li>"}</ul>
+        <ul class="reason-list">${[...new Set([item.rejection_reason, ...(risk.allowed && !item.tradeable ? [] : risk.reasons || [])].filter(Boolean))].slice(0, 4).map((reason) => `<li>${escapeHtml(reasonLabel(reason))}</li>`).join("") || "<li>No reasons recorded.</li>"}</ul>
       </article>
     `;
   }).join("");
@@ -683,6 +743,7 @@ function setView(view) {
   els.views.forEach((section) => {
     section.classList.toggle("active", section.id === `view-${view}`);
   });
+  if (view === "diagnostics") setDiagnosticMode("scheduled");
 }
 
 function setStrategyTier(tier) {
@@ -694,13 +755,22 @@ function setStrategyTier(tier) {
   renderStrategies();
 }
 
-function setDiagnosticMode(mode) {
+async function setDiagnosticMode(mode) {
+  const id = ++state.previewId;
   state.diagnosticMode = mode;
+  els.diagScheduled.classList.toggle("active", mode === "scheduled");
   els.diagModeCandidateOnly.classList.toggle("active", mode === "candidate-only");
   els.diagModeCoreCandidate.classList.toggle("active", mode === "core+candidate");
   els.diagModeCoreOnly.classList.toggle("active", mode === "core-only");
   els.diagModeAll.classList.toggle("active", mode === "all");
-  loadDiagnostics();
+  showDiagnostics([], "正在读取…");
+  try {
+    if (mode === "scheduled") return await loadScans();
+    const items = await fetchJson(`/diagnostics/candidates?limit=60&tier_mode=${encodeURIComponent(mode)}`);
+    if (id === state.previewId) showDiagnostics(items, "手动预览 · 未下单，不计入自动扫描统计");
+  } catch (error) {
+    if (id === state.previewId) showDiagnostics([], "读取失败，请重试");
+  }
 }
 
 async function loadDashboard() {
@@ -710,7 +780,7 @@ async function loadDashboard() {
   state.isRefreshing = true;
   els.runtimeRefresh.textContent = "Refreshing now";
   try {
-    await Promise.all([loadAccount(), loadCards(), loadDiagnostics(), loadPositions(), loadJournal()]);
+    await Promise.all([loadAccount(), loadCards(), loadScans(), loadPositions(), loadJournal()]);
   } catch (error) {
     els.runtimeStatus.textContent = "Dashboard load failed";
     console.error(error);
@@ -765,6 +835,7 @@ els.search.addEventListener("input", () => {
   renderStrategies();
 });
 els.sort.addEventListener("change", renderStrategies);
+els.diagScheduled.addEventListener("click", () => setDiagnosticMode("scheduled"));
 els.diagModeCandidateOnly.addEventListener("click", () => setDiagnosticMode("candidate-only"));
 els.diagModeCoreCandidate.addEventListener("click", () => setDiagnosticMode("core+candidate"));
 els.diagModeCoreOnly.addEventListener("click", () => setDiagnosticMode("core-only"));

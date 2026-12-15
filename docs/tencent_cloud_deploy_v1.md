@@ -84,10 +84,9 @@ The app now mounts `data/` into the container, so snapshots generated on the ser
 
 Before first launch, ensure these exist:
 
-- `data/onchainos/signals.snapshot.json`
 - `data/onchainos/risks.snapshot.json`
 
-If `signals.snapshot.json` exists but `risks.snapshot.json` is missing, log into `onchainos` on the server and run:
+The signal file is intentionally unset for V4: avoid scoring historical wallet activity as current. Keep the risk snapshot available. If it is missing, log into `onchainos` on the server and run:
 
 ```bash
 python scripts/refresh_onchainos_risks.py
@@ -165,7 +164,7 @@ curl --user admin -X POST "https://www.pluseclould.xyz/admin/scan?tier_mode=cand
 
 Then inspect:
 
-- `https://www.pluseclould.xyz/diagnostics/candidates?tier_mode=candidate-only&limit=5`
+- `https://www.pluseclould.xyz/diagnostics/scans?details=true` (scheduled scans only; starts empty and resets on process restart)
 - `https://www.pluseclould.xyz/positions`
 - `https://www.pluseclould.xyz/positions/journal?limit=20`
 

@@ -17,6 +17,7 @@ from app.api import (
 )
 from app.config import get_settings
 from app.core.scheduler import build_scheduler
+from app.core.scan_monitor import ScanMonitor
 from app.core.api_security import require_api_auth
 from app.logging_config import configure_logging
 from app.storage.db import init_db
@@ -27,7 +28,8 @@ async def lifespan(app: FastAPI):
     configure_logging()
     init_db()
     settings = get_settings()
-    scheduler = build_scheduler(settings)
+    app.state.scan_monitor = ScanMonitor(settings.scan_interval_seconds)
+    scheduler = build_scheduler(settings, monitor=app.state.scan_monitor)
     if settings.scheduler_enabled:
         scheduler.start()
     app.state.scheduler = scheduler

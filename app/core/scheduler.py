@@ -7,10 +7,11 @@ from sqlmodel import Session
 
 from app.config import Settings, get_settings
 from app.core.execution_engine import ExecutionEngine
+from app.core.scan_monitor import ScanMonitor
 from app.core.simulator import SimulatedTrade
 from app.core.signal_engine import SignalEngine
 from app.data.market_collector import MarketCollector
-from app.data.schema import AnalysisResult, MarketSnapshot
+from app.data.schema import AnalysisResult, CandidateDiagnostic, MarketSnapshot
 from app.storage.db import engine
 from app.storage.repositories import SignalRepository, TradeFeeRepository, TradeJournalRepository, TradeRepository
 
@@ -22,17 +23,28 @@ async def run_scan_once(
     session: Session | None = None,
     settings: Settings | None = None,
     strategy_tier_mode: str | None = None,
+    monitor: ScanMonitor | None = None,
 ) -> dict:
     if _scan_lock.locked():
         return {"status": "busy", "reason": "another scan is already running"}
     async with _scan_lock:
-        return await _run_scan_once(session, settings, strategy_tier_mode)
+        diagnostics = [] if monitor is not None else None
+        try:
+            result = await _run_scan_once(session, settings, strategy_tier_mode, diagnostics)
+        except Exception:
+            if monitor is not None:
+                monitor.record({"status": "error"}, [])
+            raise
+        if monitor is not None:
+            monitor.record(result, diagnostics)
+        return result
 
 
 async def _run_scan_once(
     session: Session | None = None,
     settings: Settings | None = None,
     strategy_tier_mode: str | None = None,
+    diagnostics: list[CandidateDiagnostic] | None = None,
 ) -> dict:
     settings = settings or get_settings()
     collector = MarketCollector(settings=settings)
@@ -172,6 +184,7 @@ async def _run_scan_once(
             }
         signals = signal_engine.generate_signals(
             candidates,
+            diagnostics_out=diagnostics,
             open_positions=open_positions,
             strategy_tier_mode=effective_tier_mode,
             active_trades=active_trades,
@@ -367,7 +380,7 @@ def _fallback_snapshot_for_trade(trade: SimulatedTrade) -> MarketSnapshot:
     )
 
 
-def build_scheduler(settings: Settings | None = None) -> AsyncIOScheduler:
+def build_scheduler(settings: Settings | None = None, monitor: ScanMonitor | None = None) -> AsyncIOScheduler:
     settings = settings or get_settings()
     scheduler = AsyncIOScheduler()
     scheduler.add_job(
@@ -377,7 +390,7 @@ def build_scheduler(settings: Settings | None = None) -> AsyncIOScheduler:
         id="market_scan",
         max_instances=1,
         coalesce=True,
-        kwargs={"settings": settings},
+        kwargs={"settings": settings, "monitor": monitor},
     )
     return scheduler
 
